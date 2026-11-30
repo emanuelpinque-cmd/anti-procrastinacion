@@ -4,10 +4,53 @@ Vigilante anti-procrastinación para las clases virtuales y las sesiones de estu
 Corre en Arch Linux + Hyprland (Wayland). **Claude es el vigilante**: mira la pantalla y la cámara
 con `claude -p` (usa la suscripción, no una API key) y decide con contexto.
 
-> Estado (2026-11-30): fases 1 a 4 funcionando y probadas, más la integración con Super Productivity,
-> la app de escritorio y el plan de estudio (pomodoro / flow).
-> Pendiente: bloqueos de sistema (fase 5), servicios anti-trampa (fase 6) y Telegram (fase 7).
-> Esas fases necesitan sudo y se hacen con confirmación.
+> Estado (2026-11-30): vigilante (clases y estudio), detector local con auto-aprendizaje, integración con
+> Super Productivity, app de escritorio, bitácora de todo el día, plan diario con deuda, evaluación
+> periódica de Claude y guardián root. Pendiente: bloqueo de sitios a nivel sistema (fase 5) y reportes
+> por Telegram (fase 7).
+
+## Defensa en capas (modelo del queso suizo)
+
+Ninguna defensa es perfecta: cada una es una **rebanada de queso suizo, con agujeros**. La idea es
+apilarlas para que lo que se escapa por el agujero de una rebanada choque con la siguiente. Van desde
+las más rápidas y chicas (segundos, dentro de una sesión) hasta las más lentas y grandes (días), que son
+las que **te obligan a sentarte y abrir la app** aunque no quieras.
+
+```mermaid
+flowchart TD
+    D["😴 Ganas de procrastinar"] --> R1
+    R1["🧀 1 · Nivel 0 local<br/>segundos · gratis"] -->|se escapa| R2
+    R2["🧀 2 · Revisión de Claude<br/>minutos · Haiku → Sonnet"] -->|se escapa| R3
+    R3["🧀 3 · Castigo progresivo + confianza<br/>dentro de la sesión"] -->|se escapa| R4
+    R4["🧀 4 · La sesión<br/>plan, descansos, evaluación, auditoría"] -->|no abriste ninguna sesión| R5
+    R5["🧀 5 · El día<br/>bitácora + plan diario + popups"] -->|no cumpliste| R6
+    R6["🧀 6 · Los días<br/>deuda + evaluación de Claude"] -->|intentás apagarlo| R7
+    R7["🧀 7 · El sistema<br/>guardián root + compromiso con Claude"]
+```
+
+| # | Rebanada | Escala de tiempo | Qué atrapa | Su agujero (lo tapa la siguiente) |
+|---|---|---|---|---|
+| 1 | **Nivel 0 local**: lista negra de ventanas, detector de celular y persona (YOLOX), cámara tapada o congelada, disparadores | segundos | Instagram, WhatsApp o Steam al instante; celular en la mano; silla vacía; cámara tapada | No entiende el contexto: un YouTube del tema, un celular apoyado sin usar |
+| 2 | **Revisión de Claude**: Haiku mira pantalla + cámara (y la foto de evidencia del celular); Sonnet confirma dudas y castigos fuertes | minutos | Distracciones con contexto ("es un Short de GTA, no tu TP"), la fachada (TP abierto, celular en la mano) | Solo ve momentos; entre revisiones hay huecos |
+| 3 | **Castigo progresivo + confianza**: popup → cerrar pestaña → matar la app; cada falta baja la confianza y acerca las revisiones; 40 s de gracia | dentro de la sesión | Reincidir: cuanto más te distraés, más seguido te miran | Solo funciona si hay una sesión abierta |
+| 4 | **La sesión**: plan pomodoro/flow sincronizado con SP, descansos con límite ("VOLVÉ"), evaluación al final, reparto de tiempo, auditoría | la sesión | Cortar antes, estirar descansos, "estudiar" sin aprender (la evaluación lo muestra) | Si no abrís ninguna sesión, no existe |
+| 5 | **El día**: la bitácora registra todo el día (ocio, tiempo muerto, ausente); el plan diario exige X minutos **verificados** y, si vas atrasado, te persigue con popups que **abren la app** | el día | No sentarte a estudiar; procrastinar fuera de las sesiones (YouTube, saltar entre ventanas) | Un día malo se puede "dejar pasar" |
+| 6 | **Los días**: lo que falta vuelve como **deuda +25%** (también como tarea en SP); cada 3 días **Claude evalúa con criterio propio**, detecta trampas en SP y la config y fija un **piso** que no podés bajar | días | Dejar pasar días, inflar SP con tareas chiquitas, bajar objetivos, borrar la deuda | Podrías intentar apagar todo el sistema |
+| 7 | **El sistema**: el **guardián (root)** relanza la bitácora si la frenás y registra cada intento como TRAMPA; la regla de compromiso hace que Claude se niegue a desactivarlo; las auditorías y evaluaciones ven los logs | siempre | Apagar servicios, deshabilitarlos, editar la config para aflojar | Con sudo y voluntad se puede romper todo: por eso todo deja rastro |
+
+### Cómo escalan las consecuencias
+
+```
+segundos   popup "TE ESTOY VIENDO"  →  se cierra la pestaña  →  se mata la app (Sonnet confirma)
+minutos    baja la confianza  →  te revisan más seguido  →  vuelve a subir si te concentrás
+sesión     "VOLVÉ" al pasarte del descanso  →  más duro cada 2 min  →  sesión "abandonada" (queda en el reporte)
+día        popup "ESTUDIÁ" (abre la app)  →  más seguido y más duro cerca del límite  →  "NO LLEGÁS"
+días       deuda +25% para mañana (y tarea en SP)  →  sin racha  →  la evaluación de Claude sube el piso
+sistema    apagar algo  →  el guardián lo relanza  →  TRAMPA en el log  →  la evaluación lo ve
+```
+
+La recompensa va en sentido contrario: concentrarte sube la confianza (menos revisiones), cumplir el
+plan suma **racha** y deja el resto del día libre, **sin culpa**.
 
 ## Cómo funciona
 
@@ -360,6 +403,12 @@ anterior) y volver a aceptar el permiso de Node.
 - Probado y descartado: el Haiku anterior (`claude-haiku-4-5`) tardó 40 s, gastó 3.850 tokens de salida y
   no supo decidir.
 
-## Desinstalar / salida de emergencia
+## Instalar y desinstalar
 
-Pendiente de las fases 5 y 6. Mientras tanto, el vigilante es un proceso común: `Ctrl+C` lo corta.
+- **App, ícono y bitácora** (sin sudo): `bash instalar/instalar_app.sh`
+- **Modelo del detector:** ver "Detector local".
+- **Plugin de Super Productivity:** ver "Integración con Super Productivity".
+- **Guardián** (con sudo): `sudo bash instalar/instalar_guardian.sh`. Para desinstalarlo:
+  `sudo bash instalar/desinstalar_guardian.sh`.
+- **Datos personales** (nombre, objetivos, fechas, sitios de tu facultad): en `config.local.toml`, que no
+  se sube a git y pisa los valores de `config.toml`.
