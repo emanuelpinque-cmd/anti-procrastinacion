@@ -48,6 +48,7 @@ def foto_del_dia(cfg, datos_sp):
             json.dump(tareas, f, ensure_ascii=False)
     claves = {s: cfg.get(s) for s in ("plan_diario", "listas", "detector", "confianza", "intervalos", "bitacora",
                                       "superproductivity", "musica", "castigos")}
+    claves["plan_config_app"] = _cargar(os.path.join(BASE, "plan_config.json"))
     with open(os.path.join(FOTOS, "config_%s.json" % hoy), "w") as f:
         json.dump(claves, f, ensure_ascii=False, sort_keys=True)
     # Keep 60 days

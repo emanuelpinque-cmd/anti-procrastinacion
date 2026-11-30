@@ -22,6 +22,7 @@ import time
 
 BASE = os.path.expanduser("~/.local/share/vigilante")
 HISTORIAL = os.path.join(BASE, "plan_diario.json")
+PLAN_CONFIG = os.path.join(BASE, "plan_config.json")   # targets raised from the app (never lower than config)
 HOY = os.path.expanduser("~/.local/state/vigilante/plan_hoy.json")
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 POPUP = os.path.join(RAIZ, "vigilante", "popup.py")
@@ -144,6 +145,12 @@ def objetivo(cfg, fecha, datos, tareas_sp=None):
     With objetivo_desde_sp: the base is the sum of today's SP study estimates (between base and 2x base)."""
     pcfg = cfg.get("plan_diario", {})
     base = pcfg.get("objetivo_min", {}).get(DIAS[fecha.weekday()], 0)
+    # Targets set in the app: they can only raise the config value
+    try:
+        with open(PLAN_CONFIG) as f:
+            base = max(base, int(json.load(f).get("objetivo_min", {}).get(DIAS[fecha.weekday()], 0)))
+    except (OSError, json.JSONDecodeError, ValueError):
+        pass
     # Claude's own floor (periodic evaluation): on weekdays the target never goes below it,
     # whatever the config or SP say
     if fecha.weekday() < 5:

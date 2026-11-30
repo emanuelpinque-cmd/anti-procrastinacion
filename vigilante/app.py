@@ -43,6 +43,14 @@ def leer_preferencias():
         return {}
 
 
+def leer_json(ruta):
+    try:
+        with open(ruta) as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
 def guardar_preferencias(datos):
     """Merge with the saved ones (each switch saves only its own key)."""
     todo = leer_preferencias()
@@ -128,6 +136,9 @@ class App:
         self.btn_estudio = tk.Button(modos, text="📚  Estudiar", font=("Sans", -24, "bold"), width=16,
                                      bg=PANEL, fg=TEXTO, command=lambda: self.mostrar("estudio"))
         self.btn_estudio.pack(side="left", padx=8, ipady=8)
+        self.btn_plan = tk.Button(modos, text="📅  Plan", font=("Sans", -24, "bold"), width=9,
+                                  bg=PANEL, fg=TEXTO, command=lambda: self.mostrar("plan"))
+        self.btn_plan.pack(side="left", padx=8, ipady=8)
 
         self.inicio_proceso = 0.0
         self.pausar_espera = False   # True while the class watcher runs (no SP waiting watcher)
@@ -148,8 +159,9 @@ class App:
         self.armar_clase()
         self.armar_estudio()
         self.armar_corriendo()
+        self.armar_plan()
 
-        self.mostrar("estudio")
+        self.mostrar("plan" if "--plan" in sys.argv else "estudio")
         self.asegurar_espera()
         self.actualizar()
         self.raiz.mainloop()
@@ -252,8 +264,9 @@ class App:
         self.btn_detener.pack(pady=15, ipadx=20, ipady=6)
 
     def mostrar(self, cual):
-        for fr in (self.f_clase, self.f_estudio, self.f_corriendo):
+        for fr in (self.f_clase, self.f_estudio, self.f_corriendo, self.f_plan):
             fr.pack_forget()
+        self.btn_plan.config(bg=AZUL if cual == "plan" else PANEL, fg="black" if cual == "plan" else TEXTO)
         self.btn_clase.config(bg=AZUL if cual == "clase" else PANEL, fg="black" if cual == "clase" else TEXTO)
         self.btn_estudio.config(bg=AZUL if cual == "estudio" else PANEL, fg="black" if cual == "estudio" else TEXTO)
         if cual == "clase":
@@ -262,6 +275,9 @@ class App:
             self.f_estudio.pack(fill="both", expand=True)
             if not self.tareas:
                 self.cargar_tareas()
+        elif cual == "plan":
+            self.f_plan.pack(fill="both", expand=True)
+            self.refrescar_plan()
         else:
             self.f_corriendo.pack(fill="both", expand=True)
 
@@ -471,6 +487,133 @@ class App:
         self.barra.create_rectangle(0, 0, int(ancho * c), 26, fill=color, width=0)
         self.lbl_confianza.config(text="%d%%" % round(c * 100), fg=color)
 
+    # ------------------------------------------------------------------ plan tab
+    def armar_plan(self):
+        f = tk.Frame(self.cuerpo, bg=FONDO)
+        self.f_plan = f
+        self.lbl_plan_hoy = tk.Label(f, text="", bg=PANEL, fg=TEXTO, font=("Sans", -19), justify="left",
+                                     anchor="nw", wraplength=800, padx=14, pady=10)
+        self.lbl_plan_hoy.pack(fill="x")
+
+        tk.Label(f, text="Objetivo de estudio verificado por día (minutos)", bg=FONDO, fg=TEXTO,
+                 font=("Sans", -20, "bold")).pack(anchor="w", pady=(12, 4))
+        fila = tk.Frame(f, bg=FONDO)
+        fila.pack(anchor="w")
+        self.spins = {}
+        nombres = [("lunes", "Lun"), ("martes", "Mar"), ("miercoles", "Mié"), ("jueves", "Jue"),
+                   ("viernes", "Vie"), ("sabado", "Sáb"), ("domingo", "Dom")]
+        for clave, corto in nombres:
+            col = tk.Frame(fila, bg=FONDO)
+            col.pack(side="left", padx=4)
+            tk.Label(col, text=corto, bg=FONDO, fg=GRIS, font=("Sans", -17)).pack()
+            sp = tk.Spinbox(col, from_=0, to=480, increment=15, width=4, font=("Sans", -20), bg=PANEL, fg=TEXTO,
+                            buttonbackground=PANEL, insertbackground=TEXTO, justify="center")
+            sp.pack()
+            self.spins[clave] = sp
+        tk.Button(fila, text="Guardar", font=("Sans", -18, "bold"), bg=AZUL, fg="black",
+                  command=self.guardar_objetivos).pack(side="left", padx=(14, 0), ipady=4)
+        self.lbl_plan_aviso = tk.Label(f, text="Se puede subir, no bajar (lo pediste así). Los cambios quedan "
+                                              "registrados y Claude los evalúa cada 3 días.",
+                                       bg=FONDO, fg=GRIS, font=("Sans", -16), wraplength=820, justify="left")
+        self.lbl_plan_aviso.pack(anchor="w", pady=(4, 8))
+
+        self.txt_plan = tk.Text(f, font=("Monospace", -15), bg=PANEL, fg=TEXTO, height=14, wrap="word",
+                                highlightthickness=0)
+        self.txt_plan.pack(fill="both", expand=True)
+
+    def _config_plan(self):
+        """Effective daily targets: config.toml + config.local.toml + targets raised in the app."""
+        objetivos = dict(self.cfg.get("plan_diario", {}).get("objetivo_min", {}))
+        local = os.path.join(RAIZ, "config.local.toml")
+        if os.path.exists(local):
+            with open(local, "rb") as fh:
+                objetivos.update(tomllib.load(fh).get("plan_diario", {}).get("objetivo_min", {}))
+        app = leer_json(os.path.expanduser("~/.local/share/vigilante/plan_config.json")) or {}
+        for k, v in app.get("objetivo_min", {}).items():
+            objetivos[k] = max(objetivos.get(k, 0), int(v))
+        return objetivos
+
+    def guardar_objetivos(self):
+        actuales = self._config_plan()
+        nuevos = {}
+        for clave, sp in self.spins.items():
+            texto = sp.get().strip()
+            if not texto.isdigit():
+                self.lbl_plan_aviso.config(text="Poné números enteros de minutos.", fg=ROJO)
+                return
+            valor = int(texto)
+            if valor < actuales.get(clave, 0):
+                self.lbl_plan_aviso.config(text="No se puede bajar %s de %d min (lo pediste así). Si fue una "
+                                                "excepción real, Claude lo tiene en cuenta en su evaluación."
+                                                % (clave, actuales.get(clave, 0)), fg=ROJO)
+                return
+            nuevos[clave] = valor
+        ruta = os.path.expanduser("~/.local/share/vigilante/plan_config.json")
+        os.makedirs(os.path.dirname(ruta), exist_ok=True)
+        with open(ruta, "w") as fh:
+            json.dump({"objetivo_min": nuevos, "ts": int(time.time())}, fh)
+        self.lbl_plan_aviso.config(text="Guardado. Rige desde ahora (el plan se recalcula en ~1 min).", fg=VERDE)
+        self.refrescar_plan()
+
+    def refrescar_plan(self):
+        objetivos = self._config_plan()
+        for clave, sp in self.spins.items():
+            sp.delete(0, "end")
+            sp.insert(0, str(objetivos.get(clave, 0)))
+        pcfg = self.cfg.get("plan_diario", {})
+        desde = pcfg.get("desde", "2000-01-01")
+        hoy = time.strftime("%Y-%m-%d")
+        h = leer_json(os.path.expanduser("~/.local/state/vigilante/plan_hoy.json")) or {}
+        lineas = []
+        if hoy < desde:
+            lineas.append("📅 El plan empieza a exigir el %s. Hoy es libre (no suma ni genera deuda)." % desde)
+        elif h.get("fecha") == hoy and h.get("objetivo", 0) > 0:
+            estado = "cumplido ✅" if h["hecho"] >= h["objetivo"] else (
+                "al día 🟡" if h["hecho"] >= h.get("esperado", 0) else "atrasado 🔴")
+            lineas.append("Hoy: %d / %d min de estudio verificado — %s" % (h["hecho"], h["objetivo"], estado))
+            lineas.append("A esta hora deberías llevar ~%d · deuda incluida %d · límite %s · racha %d" % (
+                h.get("esperado", 0), h.get("deuda", 0), h.get("limite", ""), h.get("racha", 0)))
+        else:
+            lineas.append("Hoy: libre (sin objetivo para este día).")
+        lineas.append("Horario del plan: %s a %s. Solo cuenta lo que el vigilante te vio estudiar." % (
+            pcfg.get("hora_inicio", "10:00"), pcfg.get("hora_limite", "22:00")))
+        self.lbl_plan_hoy.config(text="\n".join(lineas))
+
+        t = []
+        t.append("TAREAS DE ESTUDIO DE HOY (Super Productivity)")
+        tareas = h.get("tareas") or []
+        if tareas:
+            for x in tareas:
+                marca = "✔" if x["estimado"] and x["hecho"] >= x["estimado"] else "·"
+                t.append("  %s %-46s %3d / %3d min" % (marca, x["titulo"][:46], x["hecho"], x["estimado"]))
+        else:
+            t.append("  (ninguna) — en SP poné la tarea en Today con etiqueta 'estudio' y una estimación.")
+            t.append("  Las tareas repetitivas también sirven: ponele la etiqueta y la estimación en su repetición.")
+        hist = leer_json(os.path.expanduser("~/.local/share/vigilante/plan_diario.json")) or {}
+        dias = sorted((hist.get("dias") or {}).items())[-7:]
+        t.append("")
+        t.append("ÚLTIMOS DÍAS")
+        if dias:
+            for fecha, d in dias:
+                t.append("  %s  %3d / %3d min  %-12s deuda→%d  racha %d" % (
+                    fecha, d["hecho"], d["objetivo"], d["resultado"], d["deuda_salida"], d["racha"]))
+        else:
+            t.append("  (todavía no hay días cerrados)")
+        t.append("  Deuda actual para el próximo día: %d min" % hist.get("deuda_min", 0))
+        ev = leer_json(os.path.expanduser("~/.local/share/vigilante/evaluaciones/ultima.json"))
+        t.append("")
+        t.append("EVALUACIÓN DE CLAUDE (cada 3 días)")
+        if ev:
+            t.append("  %s: %s/10 · honestidad %s · piso %d min por día hábil" % (
+                ev["fecha"], ev["nota"], ev["honestidad"], ev["piso_min_diario"]))
+            t.append("  " + ev.get("mensaje", "")[:300])
+        else:
+            t.append("  Todavía no hubo. La primera llega cuando haya 3 días de plan cerrados.")
+        self.txt_plan.config(state="normal")
+        self.txt_plan.delete("1.0", "end")
+        self.txt_plan.insert("1.0", "\n".join(t))
+        self.txt_plan.config(state="disabled")
+
     def mostrar_plan(self):
         try:
             with open(os.path.expanduser("~/.local/state/vigilante/plan_hoy.json")) as f:
@@ -478,8 +621,13 @@ class App:
         except (OSError, json.JSONDecodeError):
             self.lbl_plan.config(text="")
             return
+        desde = self.cfg.get("plan_diario", {}).get("desde", "2000-01-01")
+        if time.strftime("%Y-%m-%d") < desde:
+            d = desde.split("-")
+            self.lbl_plan.config(text="Plan diario: empieza el %s/%s (ver pestaña 📅 Plan)" % (d[2], d[1]), fg=GRIS)
+            return
         if p.get("fecha") != time.strftime("%Y-%m-%d") or p.get("objetivo", 0) <= 0:
-            self.lbl_plan.config(text="Plan de hoy: libre", fg=GRIS)
+            self.lbl_plan.config(text="Plan de hoy: libre (sin objetivo para este día)", fg=GRIS)
             return
         texto = "Plan de hoy: %d / %d min" % (p["hecho"], p["objetivo"])
         if p.get("deuda"):
@@ -493,10 +641,12 @@ class App:
 
     def actualizar(self):
         self.mostrar_plan()
+        if self.f_plan.winfo_ismapped() and int(time.time()) % 30 == 0:
+            self.refrescar_plan()
         d = leer_estado()
         en_sesion = d is not None and bool(d.get("materia"))
         if en_sesion:
-            if not self.f_corriendo.winfo_ismapped():
+            if not self.f_corriendo.winfo_ismapped() and not self.f_plan.winfo_ismapped():
                 self.mostrar("corriendo")
             estado = d.get("estado", "")
             iconos = {"vigilando": "🔴 Vigilando", "pausa": "⏸ Pausa", "descanso": "☕ Descanso"}
