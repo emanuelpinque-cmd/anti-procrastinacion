@@ -1,0 +1,14 @@
+[Unit]
+Description=Bitácora del vigilante: registro de actividad de todo el día (local)
+After=default.target
+
+[Service]
+WorkingDirectory=@RAIZ@
+ExecStart=@RAIZ@/.venv/bin/python -m vigilante.bitacora registrar
+Restart=always
+RestartSec=10
+# Nice: it must never slow down anything else
+Nice=10
+
+[Install]
+WantedBy=default.target

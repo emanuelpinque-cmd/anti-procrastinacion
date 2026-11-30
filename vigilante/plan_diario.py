@@ -1,0 +1,217 @@
+"""Daily study plan: X verified minutes per day, enforced with nagging popups.
+
+Runs inside the bitácora service (always on). Only VERIFIED study counts: minutes in
+which the watcher was really watching (study sessions or classes, state "vigilando").
+
+During the day (from hora_inicio to hora_limite), if you are behind the expected pace,
+not in a session and at the PC, it nags with popups. They get more frequent and harder
+as the deadline approaches, and harder if you are in leisure (YouTube, Instagram...).
+The popup also opens the Vigilante app so you can start right away.
+
+At hora_limite the day is closed: what is missing becomes debt (+interest) for tomorrow.
+
+Files: ~/.local/share/vigilante/plan_diario.json   (history + current debt)
+       ~/.local/state/vigilante/plan_hoy.json      (today's progress, read by the app)
+"""
+
+import datetime
+import json
+import os
+import subprocess
+import time
+
+BASE = os.path.expanduser("~/.local/share/vigilante")
+HISTORIAL = os.path.join(BASE, "plan_diario.json")
+HOY = os.path.expanduser("~/.local/state/vigilante/plan_hoy.json")
+RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+POPUP = os.path.join(RAIZ, "vigilante", "popup.py")
+APP = os.path.join(RAIZ, "vigilante", "app.py")
+DIAS = ["lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo"]
+
+
+def _hora(texto, fecha):
+    h, m = texto.split(":")
+    return datetime.datetime.combine(fecha, datetime.time(int(h), int(m)))
+
+
+def cargar():
+    try:
+        with open(HISTORIAL) as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return {"deuda_min": 0, "dias": {}}
+
+
+def guardar(datos):
+    os.makedirs(BASE, exist_ok=True)
+    with open(HISTORIAL, "w") as f:
+        json.dump(datos, f, ensure_ascii=False, indent=1)
+
+
+def objetivo(cfg, fecha, datos):
+    """Base minutes for that weekday + debt carried from previous days."""
+    pcfg = cfg.get("plan_diario", {})
+    base = pcfg.get("objetivo_min", {}).get(DIAS[fecha.weekday()], 0)
+    dia = datos["dias"].get(fecha.isoformat())
+    if dia is not None:
+        return dia["objetivo"], dia["deuda_entrada"]
+    return base + datos.get("deuda_min", 0), datos.get("deuda_min", 0)
+
+
+def minutos_verificados(muestras, segundos_muestra):
+    """Samples taken while the watcher was really watching (state 'vigilando')."""
+    n = 0
+    for m in muestras:
+        if m.get("s") and m.get("e", "vigilando") == "vigilando":
+            n = n + 1
+    return round(n * segundos_muestra / 60)
+
+
+def cerrar_dia(cfg, fecha, hecho):
+    """End of the day: what is missing becomes debt (with interest) for tomorrow."""
+    pcfg = cfg.get("plan_diario", {})
+    datos = cargar()
+    if fecha.isoformat() in datos["dias"] and datos["dias"][fecha.isoformat()].get("cerrado"):
+        return datos["dias"][fecha.isoformat()]
+    obj, deuda_entrada = objetivo(cfg, fecha, datos)
+    falta = max(0, obj - hecho)
+    if falta > 0:
+        deuda = min(pcfg.get("deuda_maxima_min", 120), round(falta * (1 + pcfg.get("interes", 0.25))))
+        resultado = "no cumplido" if hecho < obj * 0.5 else "parcial"
+    else:
+        deuda = 0
+        resultado = "cumplido"
+    racha = 0
+    if resultado == "cumplido":
+        anterior = datos["dias"].get((fecha - datetime.timedelta(days=1)).isoformat())
+        racha = (anterior or {}).get("racha", 0) + 1
+    datos["dias"][fecha.isoformat()] = {"objetivo": obj, "deuda_entrada": deuda_entrada, "hecho": hecho,
+                                        "resultado": resultado, "deuda_salida": deuda, "racha": racha,
+                                        "cerrado": True}
+    datos["deuda_min"] = deuda
+    guardar(datos)
+    return datos["dias"][fecha.isoformat()]
+
+
+def _entorno_grafico():
+    """Display variables as the user session has them NOW (the service may predate Hyprland)."""
+    env = dict(os.environ)
+    try:
+        out = subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True, text=True,
+                             timeout=5).stdout
+        for linea in out.splitlines():
+            clave, _, valor = linea.partition("=")
+            if clave in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "HYPRLAND_INSTANCE_SIGNATURE",
+                         "XDG_RUNTIME_DIR"):
+                env[clave] = valor
+    except (subprocess.SubprocessError, OSError):
+        pass
+    return env
+
+
+def _app_abierta():
+    r = subprocess.run(["pgrep", "-f", "^/usr/bin/python3 " + APP], capture_output=True)
+    return r.returncode == 0
+
+
+class Supervisor:
+    """Checked every minute by the bitácora service."""
+
+    def __init__(self):
+        self.ultimo_aviso = 0.0
+        self.avisos = 0
+        self.felicitado = ""
+        self.popup = None
+
+    def revisar(self, cfg, muestras_hoy, segundos_muestra, ahora_cat, inactivo_s):
+        pcfg = cfg.get("plan_diario", {})
+        if not pcfg.get("activo", True):
+            return None
+        hoy = datetime.date.today()
+        ahora = datetime.datetime.now()
+        datos = cargar()
+        obj, deuda = objetivo(cfg, hoy, datos)
+        if hoy.isoformat() < pcfg.get("desde", "2000-01-01"):
+            obj = 0   # the plan has not started yet: the day is free
+            deuda = 0
+        hecho = minutos_verificados(muestras_hoy, segundos_muestra)
+        inicio = _hora(pcfg.get("hora_inicio", "10:00"), hoy)
+        limite = _hora(pcfg.get("hora_limite", "22:00"), hoy)
+        fraccion = 0.0
+        if ahora > inicio:
+            fraccion = min(1.0, (ahora - inicio).total_seconds() / max(1, (limite - inicio).total_seconds()))
+        esperado = round(obj * fraccion * pcfg.get("tolerancia_ritmo", 0.8))
+        en_sesion = bool(muestras_hoy) and bool(muestras_hoy[-1].get("s")) \
+            and time.time() - muestras_hoy[-1]["t"] < 30
+        estado = {"fecha": hoy.isoformat(), "objetivo": obj, "deuda": deuda, "hecho": hecho,
+                  "esperado": esperado, "limite": pcfg.get("hora_limite", "22:00"), "ts": int(time.time()),
+                  "racha": (datos["dias"].get((hoy - datetime.timedelta(days=1)).isoformat()) or {}).get("racha", 0)}
+        os.makedirs(os.path.dirname(HOY), exist_ok=True)
+        with open(HOY, "w") as f:
+            json.dump(estado, f)
+
+        # The plan starts on the configured date (no nagging or debt before that)
+        if hoy.isoformat() < pcfg.get("desde", "2000-01-01"):
+            return estado
+
+        # Close the day at the deadline
+        if ahora >= limite:
+            if not datos["dias"].get(hoy.isoformat(), {}).get("cerrado"):
+                r = cerrar_dia(cfg, hoy, hecho)
+                self._popup(1 if r["resultado"] == "cumplido" else 2,
+                            "PLAN DE HOY: " + r["resultado"].upper(),
+                            "Hiciste %d de %d min verificados. %s" % (
+                                hecho, obj, "¡Racha de %d días!" % r["racha"] if r["racha"] else
+                                "Mañana arrancás con %d min de deuda." % r["deuda_salida"]))
+            return estado
+        if obj <= 0 or ahora < inicio:
+            return estado
+        if hecho >= obj:
+            if self.felicitado != hoy.isoformat():
+                self.felicitado = hoy.isoformat()
+                self._popup(1, "¡PLAN CUMPLIDO!", "Hiciste %d de %d min. El resto del día es tuyo, sin culpa." % (hecho, obj))
+            return estado
+        # Not nagging: in a session, away from the PC, or on pace
+        if en_sesion or inactivo_s >= cfg.get("bitacora", {}).get("ausente_s", 300) or hecho >= esperado:
+            self.avisos = 0
+            return estado
+
+        # Behind: nag. More often as the deadline approaches, and twice as often in leisure.
+        restante_min = max(1, (limite - ahora).total_seconds() / 60)
+        falta = obj - hecho
+        cada = max(pcfg.get("recordar_minimo_min", 10),
+                   pcfg.get("recordar_cada_min", 30) * min(1.0, restante_min / (falta * 2)))
+        if ahora_cat in ("ocio", "muerto"):
+            cada = cada / 2
+        if time.time() - self.ultimo_aviso < cada * 60:
+            return estado
+        self.ultimo_aviso = time.time()
+        self.avisos = self.avisos + 1
+        nivel = 1
+        if self.avisos >= 2 or ahora_cat in ("ocio", "muerto"):
+            nivel = 2
+        if restante_min < falta * 1.5 or self.avisos >= 4:
+            nivel = 3
+        donde = ""
+        if ahora_cat == "ocio":
+            donde = " Y en este momento estás en ocio."
+        elif ahora_cat == "muerto":
+            donde = " Y en este momento estás saltando entre ventanas sin hacer nada."
+        texto = ("Llevás %d de %d min de estudio verificado (deuda incluida: %d). Te faltan %d y quedan %d min "
+                 "hasta las %s.%s Abrí Vigilante y arrancá un pomodoro." % (
+                     hecho, obj, deuda, falta, restante_min, pcfg.get("hora_limite", "22:00"), donde))
+        self._popup(nivel, "ESTUDIÁ" if nivel < 3 else "NO LLEGÁS", texto)
+        if not _app_abierta():
+            subprocess.Popen(["/usr/bin/python3", APP], env=_entorno_grafico(), stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        return estado
+
+    def _popup(self, nivel, titulo, texto):
+        if self.popup is not None and self.popup.poll() is None:
+            self.popup.terminate()
+        env = _entorno_grafico()
+        self.popup = subprocess.Popen(["/usr/bin/python3", POPUP, str(nivel), titulo, texto], env=env,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        subprocess.Popen(["notify-send", "-a", "Vigilante", "-u", "critical" if nivel >= 2 else "normal",
+                          titulo, texto], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)

@@ -1,0 +1,15 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+# Local secrets and session data (never commit)
+config.local.toml
+secrets.toml
+sesiones/
+logs/
+*.jpg
+*.png
+*.wav
+CLAUDE.md
+*.zip
+models/

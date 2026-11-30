@@ -1,0 +1,217 @@
+# Configuración del vigilante anti-procrastinación.
+# En producción este archivo vive en /etc/anti-procrastinacion/config.toml
+# y solo lo puede editar root.
+
+[general]
+carpeta_sesiones = "sesiones"      # relativo al proyecto, o ruta absoluta
+tick_segundos = 3                  # cada cuánto corre el nivel 0
+saltear_revisiones = true          # false = Claude revisa siempre, aunque la pantalla no cambie
+max_salteos_seguidos = 2           # igual llama a Haiku cada N salteos (para que vea la cámara)
+auditoria = true                   # al final, un modelo grande revisa la sesión y ajusta el sistema (switch Opus en la app)
+guardar_capturas = true            # guardar pantalla + cámara de cada revisión en sesiones/<sesión>/capturas/
+
+# ---------------------------------------------------------------------------
+# Horario semanal. Días: lunes martes miercoles jueves viernes sabado domingo
+# Copiá un bloque [[clases]] por cada clase.
+# modelo_evaluacion es opcional (si no está, usa modelos.evaluacion).
+# ---------------------------------------------------------------------------
+[[clases]]
+dia = "lunes"
+inicio = "14:00"
+fin = "16:00"
+materia = "Materia de ejemplo"
+descripcion = "Reemplazar por la materia real cuando tenga el horario."
+# modelo_evaluacion = "opus"
+
+# ---------------------------------------------------------------------------
+# Listas. Se comparan en minúsculas contra la clase de la ventana (apps)
+# y contra el título de la ventana (en Chrome incluye el título de la pestaña).
+# ---------------------------------------------------------------------------
+[listas]
+apps_permitidas = ["google-chrome", "firefox", "org.pwmt.zathura", "evince", "okular",
+                   "obsidian", "foot", "code", "jetbrains-idea", "superproductivity",
+                   "vigilante"]   # las ventanas propias (app, popups, evaluación) nunca disparan revisiones
+titulos_permitidos = ["meet", "aula virtual", "campus virtual", "moodle", "google docs", "google drive",
+                      ".pdf"]
+apps_prohibidas = ["steam", "discord", "spotify", "telegram", "whatsapp", "heroic", "lutris"]
+titulos_prohibidos = ["instagram", "tiktok", "netflix", "twitch", "reddit", "whatsapp",
+                      "facebook", " / x", "twitter", "disney+", "prime video", "9gag"]
+# Ni permitido ni prohibido: Claude decide con contexto (ej. YouTube del tema de la clase)
+# Pestañas de música: no disparan revisiones al cambiar de canción (Claude las ve igual)
+titulos_musica = ["nightcore", "lyrics", "playlist", " mix", "amv", "ost", "lofi", "lo-fi"]
+titulos_sospechosos = ["youtube", "wikipedia", "mercadolibre", "chatgpt", "gemini"]
+# Nunca se cierran ni se matan (solo popup). El navegador tampoco se mata nunca: solo Ctrl+W.
+nunca_matar = ["foot", "kitty", "code", "jetbrains", "obsidian", "zathura", "evince", "okular", "superproductivity"]
+
+# ---------------------------------------------------------------------------
+[modelos]
+rutina = "haiku"
+escalamiento = "sonnet"
+sintesis = "sonnet"
+evaluacion = "sonnet"
+timeout_segundos = 90
+# Effort (low, medium, high, xhigh, max). "" = el default del modelo (en Sonnet equivale a high).
+# Medido 2026-11-30: en Haiku casi no cambia nada (siempre ~1.2-1.4k tokens de salida).
+# En Sonnet: low ~390, medium ~520, high ~580 tokens de salida por revisión.
+effort_rutina = ""
+effort_escalamiento = "medium"   # tiene la última palabra sobre los castigos: no bajar de medium
+effort_sintesis = "low"
+effort_evaluacion = "high"
+auditoria = "sonnet"               # auditoría al final (si el switch "Opus" de la app está apagado)
+auditoria_opus = "opus"
+effort_auditoria = "medium"
+
+[intervalos]
+# Revisión periódica de SEGURIDAD: con los disparadores activos, la mayoría de las
+# revisiones las dispara un cambio real. Esta atrapa lo que no cambia nada (celular quieto).
+revision_min = 420         # rango aleatorio (s). Con el detector local cubriendo celular y ausencia,
+revision_max = 720         # la revisión de seguridad puede ser cada 7-12 min
+revision_tope = 900        # máximo al que puede crecer el rango si vengo concentrado
+racha_para_ampliar = 3     # revisiones "concentrado" seguidas para ampliar el rango
+ampliar_segundos = 30
+modo_alerta_minutos = 10   # tras una distracción, rango reducido durante este tiempo
+alerta_min = 30
+alerta_max = 60
+sintesis_minutos = 15
+captura_diapositivas_minutos = 3
+adelanto_sospecha = 10     # si el nivel 0 sospecha, revisar en estos segundos
+
+# Disparadores: el nivel 0 (gratis) adelanta la revisión de Claude cuando pasa algo.
+[disparadores]
+activos = true
+espera_segundos = 5        # revisa a los N s del cambio (para que la página termine de cargar)
+min_entre_segundos = 40    # mínimo entre dos revisiones disparadas
+ventana_nueva = true       # ventana o pestaña nueva que NO está en la lista blanca
+camara_umbral = 0.45       # cambio de la cámara vs la última revisión (0 = igual; ~0.1-0.3 = moverse un poco)
+
+# Confianza: cada falta la baja, cada "concentrado" la sube. El intervalo de revisión va de
+# alerta_min/max (confianza 0) a revision_min/max (confianza 1).
+# Detector local de objetos (YOLOX-S en el CPU, ~80 ms por foto): celular y persona.
+# Solo dispara revisiones de Claude; nunca castiga por sí mismo.
+[detector]
+activo = true
+umbral_minimo = 0.15       # detecciones débiles también, para el filtro aprendido
+umbral_celular = 0.30      # puntaje mínimo para "hay un celular"
+umbral_prob = 0.6          # filtro aprendido: probabilidad mínima de "celular en uso"
+muestras_celular = 2       # muestras seguidas (cada ~10 s) con celular para disparar
+segundos_ausente = 45      # sin persona este tiempo -> disparar
+ignorar_minutos = 5        # si Claude dice que el celular está bien (ej. sobre la mesa), ignorarlo este tiempo
+
+[confianza]
+baja_falta = 0.5           # cuánto baja por una distracción (trampa = baja todo)
+recupera = 0.25            # cuánto sube por cada revisión "concentrado"
+gracia_segundos = 40       # después de un castigo: tiempo para cerrarlo sin nueva revisión ni castigo
+
+[umbrales]
+confianza_minima = 0.7     # por debajo, escala a Sonnet
+hash_distancia = 6         # dHash: distancia <= esto = "pantalla sin cambios"
+
+[camara]
+habilitada = true
+dispositivo = "/dev/video0"
+ancho = 640
+alto = 360
+ancho_claude = 480         # la foto que ve Claude (640 = más detalle, 320 = menos tokens)
+brillo_tapada = 12
+contraste_tapada = 5
+diff_congelada = 0.4
+muestreo_segundos = 3      # cada cuánto el nivel 0 mira la cámara (píxeles + detector local)
+muestreo_segundos_clase = 10  # en clases virtuales (la cámara se abre y cierra por Meet)
+mantener_abierta_estudio = true  # en sesiones de estudio la cámara queda abierta (en clases se abre y cierra por Meet)
+segundos_tapada = 15       # tapada sostenida -> trampa
+muestras_congelada = 5     # muestras seguidas casi idénticas -> trampa
+
+[musica]
+tolerancia = 1             # veces que te puede ver eligiendo música sin advertencia
+olvido_minutos = 15        # sin cambiar de música este tiempo, el contador vuelve a 0
+
+[castigos]
+reset_minutos = 15         # cada X min concentrado, el contador baja 1
+sonido = "/usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga"
+
+# ---------------------------------------------------------------------------
+# Datos personales que Claude usa para los mensajes disuasivos.
+# Editalos con lo que te duela de verdad (parciales, metas, plazos), en config.local.toml.
+# ---------------------------------------------------------------------------
+[personal]
+# Ejemplo genérico: poné tus datos reales en config.local.toml (no se sube a git)
+quien = "estudiante universitario"
+objetivos = ["aprobar las materias del cuatrimestre", "llegar a los finales con tiempo para estudiar"]
+proximas_fechas = []   # ej: ["parcial de Materia X: 2027-04-15"]
+debilidades = ["YouTube", "el celular"]
+
+# ---------------------------------------------------------------------------
+# Super Productivity (plugin "Vigilante bridge", ver superproductivity-plugin/)
+# Una sesión de foco en SP arranca el vigilante con tu tarea como "materia".
+# ---------------------------------------------------------------------------
+# Empieza a vigilar si: (a) arrancás el modo foco con cualquier tarea, o
+# (b) le das play a una tarea con alguna de estas etiquetas (o de estos proyectos).
+[superproductivity]
+activo = true
+etiquetas_estudio = ["estudio"]
+proyectos_estudio = []     # ej: ["Materia X"]
+solo_etiquetas = []        # filtro también para el modo foco. Vacío = cualquier tarea
+solo_proyectos = []
+descanso_minutos = 5       # si SP no informa la duración del descanso
+pausa_minutos = 10         # pausa (foco pausado o play detenido) permitida antes de exigir volver
+recordar_cada_minutos = 2  # popup "volvé" cada N min pasado el límite
+max_pausa_minutos = 30     # pausa o descanso más largo que esto = abandonó la sesión
+evaluacion = true          # mini evaluación al terminar la sesión de estudio
+preguntas = 3
+
+# Plan de estudio: al empezar una sesión de estudio te pregunta cuánto vas a estudiar.
+[plan]
+pomodoro_minutos = 25
+descanso_minutos = 5
+descanso_largo_minutos = 15   # cada 4 pomodoros
+
+[reportes]
+nombre = "Estudiante"
+
+[telegram]
+activo = false
+token = ""
+chat_ids = []
+
+# ---------------------------------------------------------------------------
+# Plan diario: minutos de estudio VERIFICADO por día (sesiones y clases vigilando).
+# Si vas atrasado respecto del ritmo y no estás en una sesión, te molesta con popups.
+# Lo que falta a la hora límite pasa como deuda (+interés) al día siguiente.
+# ---------------------------------------------------------------------------
+[plan_diario]
+activo = true
+desde = "2026-12-01"       # el plan empieza a exigir desde esta fecha
+hora_inicio = "10:00"
+hora_limite = "22:00"
+tolerancia_ritmo = 0.8     # se considera "atrasado" si llevás menos del 80% de lo esperado a esta hora
+recordar_cada_min = 30     # cada cuánto molesta (se acorta a medida que se acerca la hora límite)
+recordar_minimo_min = 10
+interes = 0.25             # lo que falta pasa a mañana +25%
+deuda_maxima_min = 120
+
+[plan_diario.objetivo_min]
+lunes = 120
+martes = 120
+miercoles = 120
+jueves = 120
+viernes = 120
+sabado = 60
+domingo = 0
+
+# ---------------------------------------------------------------------------
+# Bitácora: registro de actividad de todo el día (local, sin cámara ni Claude).
+# Se compara con la ventana activa: clase de la app y título (en Chrome, el de la pestaña).
+# ---------------------------------------------------------------------------
+[bitacora]
+ausente_s = 300            # sin teclado ni mouse este tiempo = ausente (salvo video a pantalla completa)
+muerto_ventana_s = 180     # tiempo muerto: en 3 min...
+muerto_cambios = 6         # ...6 o más cambios de ventana sin estudiar
+clasificar_cada_horas = 4  # cada cuánto Haiku revisa ventanas desconocidas con 10+ min en el día (solo texto)
+clasificar_minimo_min = 10
+estudio_apps = ["code", "jetbrains", "obsidian", "zathura", "okular", "evince", "superproductivity",
+                "octave", "pipe", "foot", "kitty", "vigilante"]
+estudio_titulos = ["meet", "aula virtual", "campus virtual", "moodle", "google docs", "google drive", ".pdf",
+                   "stack overflow", "github", "claude"]
+ocio_titulos = ["youtube", "instagram", "tiktok", "twitch", "reddit", "netflix", " / x", "twitter",
+                "facebook", "whatsapp", "9gag", "mercadolibre", "steam", "discord"]
+ocio_apps = ["steam", "discord", "heroic", "lutris", "anime-game", "an-anime"]

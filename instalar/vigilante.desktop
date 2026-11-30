@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Vigilante
+GenericName=Anti-procrastinación
+Comment=Vigila tus clases virtuales y sesiones de estudio (Claude + Super Productivity)
+Exec=/usr/bin/python3 @RAIZ@/vigilante/app.py
+Icon=vigilante
+Terminal=false
+Categories=Education;Utility;
+Keywords=estudio;clase;foco;pomodoro;procrastinacion;
+StartupWMClass=vigilante-app

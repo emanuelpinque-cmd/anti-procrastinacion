@@ -1,0 +1,13 @@
+[Unit]
+Description=Guardián del vigilante anti-procrastinación (mantiene la bitácora y registra trampas)
+After=multi-user.target
+
+[Service]
+Environment=VIGILANTE_USUARIO=@USUARIO@
+ExecStart=/usr/bin/python3 /usr/local/lib/vigilante/guardian.py
+Restart=always
+RestartSec=5
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

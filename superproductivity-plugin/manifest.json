@@ -1,0 +1,15 @@
+{
+  "id": "vigilante-bridge",
+  "name": "Vigilante bridge",
+  "version": "0.7.0",
+  "manifestVersion": 1,
+  "minSupVersion": "19.1.0",
+  "description": "Le avisa al vigilante anti-procrastinación (local) qué tarea estás haciendo y si estás en una sesión de foco. Escribe ~/.local/state/vigilante/superproductivity.json. También deja que Claude organice tareas (canal de comandos local). No manda nada a internet.",
+  "author": "anti-procrastinacion",
+  "permissions": ["getTasks", "getAllProjects", "getAllTags", "addTask", "updateTask", "addTag", "addProject", "dispatchAction", "registerHook", "nodeExecution", "showSnack"],
+  "nodeScriptConfig": { "timeout": 5000, "memoryLimit": "32MB" },
+  "hooks": ["currentTaskChange", "taskComplete", "action"],
+  "iFrame": false,
+  "isSkipMenuEntry": true,
+  "icon": "icon.svg"
+}
