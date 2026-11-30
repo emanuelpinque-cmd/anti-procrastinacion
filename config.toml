@@ -59,6 +59,8 @@ effort_sintesis = "low"
 effort_evaluacion = "high"
 auditoria = "sonnet"               # auditoría al final (si el switch "Opus" de la app está apagado)
 auditoria_opus = "opus"
+evaluacion_periodica = "opus"      # criterio propio cada 3 días (solo texto)
+effort_evaluacion_periodica = "high"
 effort_auditoria = "medium"
 
 [intervalos]
@@ -199,6 +201,16 @@ jueves = 120
 viernes = 120
 sabado = 60
 domingo = 0
+
+# ---------------------------------------------------------------------------
+# Evaluación periódica: cada N días, a la noche, Claude evalúa con criterio propio (no confía en esta
+# config ni en SP: mira el estudio verificado y lo que cambiaste) y fija un PISO de minutos diarios.
+# El plan exige como mínimo ese piso los días hábiles. Bajar objetivos acá no lo baja.
+# ---------------------------------------------------------------------------
+[evaluacion_periodica]
+activa = true
+cada_dias = 3
+hora = "21:00"
 
 # ---------------------------------------------------------------------------
 # Bitácora: registro de actividad de todo el día (local, sin cámara ni Claude).

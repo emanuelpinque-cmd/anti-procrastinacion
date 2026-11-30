@@ -144,6 +144,11 @@ def objetivo(cfg, fecha, datos, tareas_sp=None):
     With objetivo_desde_sp: the base is the sum of today's SP study estimates (between base and 2x base)."""
     pcfg = cfg.get("plan_diario", {})
     base = pcfg.get("objetivo_min", {}).get(DIAS[fecha.weekday()], 0)
+    # Claude's own floor (periodic evaluation): on weekdays the target never goes below it,
+    # whatever the config or SP say
+    if fecha.weekday() < 5:
+        from .evaluacion_periodica import piso_actual
+        base = max(base, piso_actual())
     if pcfg.get("objetivo_desde_sp", False) and tareas_sp and base > 0:
         suma = sum(t["estimado"] for t in tareas_sp if not t["titulo"].startswith(DEUDA_TITULO))
         if suma > 0:
@@ -227,7 +232,9 @@ class Supervisor:
         hoy = datetime.date.today()
         ahora = datetime.datetime.now()
         datos = cargar()
-        tareas_sp = tareas_de_hoy(cfg, self.sp.obtener())
+        datos_sp = self.sp.obtener()
+        tareas_sp = tareas_de_hoy(cfg, datos_sp)
+        self.fotos_y_evaluacion(cfg, datos_sp)
         obj, deuda = objetivo(cfg, hoy, datos, tareas_sp)
         if hoy.isoformat() < pcfg.get("desde", "2000-01-01"):
             obj = 0   # the plan has not started yet: the day is free
@@ -314,6 +321,26 @@ class Supervisor:
                              stderr=subprocess.DEVNULL, start_new_session=True)
         return estado
 
+    def fotos_y_evaluacion(self, cfg, datos_sp):
+        """Daily snapshot of SP + config (every 10 min, overwritten) and, every N days in the evening,
+        Claude's periodic evaluation."""
+        from . import evaluacion_periodica as ep
+        if time.time() - getattr(self, "ultima_foto", 0) > 600:
+            self.ultima_foto = time.time()
+            ep.foto_del_dia(cfg, datos_sp)
+        ecfg = cfg.get("evaluacion_periodica", {})
+        hora = _hora(ecfg.get("hora", "21:00"), datetime.date.today())
+        cerrados = sum(1 for d in cargar()["dias"].values() if d.get("cerrado"))
+        if ecfg.get("activa", True) and cerrados >= ecfg.get("cada_dias", 3) \
+                and datetime.datetime.now() >= hora and ep.toca_evaluar(ecfg.get("cada_dias", 3)) \
+                and time.time() - getattr(self, "ultimo_intento_eval", 0) > 3600:
+            self.ultimo_intento_eval = time.time()
+            r, info = ep.evaluar(cfg, ecfg.get("cada_dias", 3))
+            if r is not None:
+                nivel = 1 if r["honestidad"] == "bien" and r["nota"] >= 7 else (3 if r["honestidad"] == "trampa" else 2)
+                self._popup(nivel, "EVALUACIÓN DE CLAUDE: %s/10" % r["nota"],
+                            "%s Piso desde ahora: %d min por día hábil." % (r["mensaje"][:400], r["piso_min_diario"]))
+
     def _popup(self, nivel, titulo, texto):
         if self.popup is not None and self.popup.poll() is None:
             self.popup.terminate()
@@ -359,6 +386,13 @@ def texto_estado():
                 fecha, d["hecho"], d["objetivo"], d["resultado"], d["deuda_salida"], d["racha"]))
     L.append("")
     L.append("Deuda actual para el próximo día: %d min" % datos.get("deuda_min", 0))
+    try:
+        with open(os.path.join(BASE, "evaluaciones", "ultima.json")) as f:
+            u = json.load(f)
+        L.append("Última evaluación de Claude (%s): %s/10, honestidad %s · piso %d min/día hábil" % (
+            u["fecha"], u["nota"], u["honestidad"], u["piso_min_diario"]))
+    except (OSError, json.JSONDecodeError, KeyError):
+        L.append("Evaluación de Claude: todavía no hubo (cada 3 días, a la noche)")
     return "\n".join(L)
 
 

@@ -106,6 +106,26 @@ en sesiones o clases. Lo corre la bitácora, que está siempre prendida.
 - **Ver el plan:** la línea de arriba de la app, el botón 📊 Mi día, o `uv run python -m vigilante.plan_diario`.
 - Se configura en `[plan_diario]` y `[plan_diario.objetivo_min]`.
 
+## Evaluación periódica de Claude (criterio propio)
+
+Cada 3 días, a las 21:00, **Opus evalúa con su propio criterio** cómo venís. No confía en la config ni en
+Super Productivity, porque los podés modificar.
+
+- **Mira:**
+  - el estudio verificado, el ocio y el tiempo muerto de cada día;
+  - el plan diario y las sesiones con sus notas;
+  - las trampas que registró el guardián;
+  - **qué cambió entre días** en SP (tareas nuevas o borradas, estimaciones que bajaron, tareas tildadas
+    sin tiempo verificado, la deuda borrada) y en la config (objetivos bajados, sitios sacados de la lista
+    de ocio, umbrales aflojados). Para eso guarda una foto diaria de SP y de la config.
+- **Devuelve:** nota, veredicto de honestidad, las trampas con su evidencia, un mensaje directo y un
+  **piso de minutos diarios**. El plan exige como mínimo ese piso los días hábiles: **bajar objetivos en
+  la config o en SP no lo baja.**
+- Arranca cuando hay al menos 3 días de plan cerrados, y solo mira días desde que empezó el plan.
+- Los resultados quedan en `~/.local/share/vigilante/evaluaciones/` (`.md` y `.json`) y te llegan con un
+  popup. Para correrla a mano: `uv run python -m vigilante.evaluacion_periodica`.
+- Probada con trampas simuladas en SP y en la config: las detectó todas y citó la evidencia.
+
 ## Guardián (root)
 
 `instalar/instalar_guardian.sh` (con sudo) instala un servicio de sistema que mantiene viva la
