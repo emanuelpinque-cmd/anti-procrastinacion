@@ -86,6 +86,34 @@ arranca desde la app, te lo pregunta un popup.
 - **Al actualizar el plugin, reiniciá Super Productivity:** la versión vieja queda cargada y responde
   comandos. Desde la 0.6.1 se apaga sola al descargarse.
 
+## Plan diario
+
+Objetivo de minutos de **estudio verificado** por día. Solo cuenta lo que el vigilante vio estudiando,
+en sesiones o clases. Lo corre la bitácora, que está siempre prendida.
+
+- Entre `hora_inicio` y `hora_limite`, si vas atrasado respecto del ritmo y no estás en una sesión, **te
+  molesta con popups**. Se vuelven más seguidos y más duros cerca del límite, y más si estás en ocio. El
+  popup abre la app.
+- A la hora límite se cierra el día: lo que faltó pasa como **deuda +25%** al día siguiente. Si cumplís,
+  suma racha.
+- **Conectado a Super Productivity:**
+  - toma tus tareas `estudio` de **Today**, incluidas las instancias de **tareas repetitivas**, y muestra
+    el avance verificado de cada una;
+  - los popups te sugieren la más atrasada;
+  - la deuda aparece en SP como tarea **"Deuda de estudio: N min"** para el día siguiente;
+  - con `objetivo_desde_sp = true`, el objetivo es la suma de las estimaciones de esas tareas (entre el
+    mínimo del config y el doble).
+- **Ver el plan:** la línea de arriba de la app, el botón 📊 Mi día, o `uv run python -m vigilante.plan_diario`.
+- Se configura en `[plan_diario]` y `[plan_diario.objetivo_min]`.
+
+## Guardián (root)
+
+`instalar/instalar_guardian.sh` (con sudo) instala un servicio de sistema que mantiene viva la
+bitácora. Si la frenás, la deshabilitás o la enmascarás, la vuelve a levantar en ~20 s y lo anota como
+**TRAMPA** en `/var/log/vigilante/guardian.log`. Frenarlo pide la contraseña de administrador.
+Desinstalar: `sudo bash instalar/desinstalar_guardian.sh`. Para que sea realmente obligatorio, la
+contraseña de root tiene que tenerla otra persona.
+
 ## Bitácora: registro de actividad de todo el día
 
 Programa aparte del vigilante (`vigilante/bitacora.py`). Corre **siempre**, como servicio de usuario que

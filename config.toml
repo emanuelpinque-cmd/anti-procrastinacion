@@ -187,6 +187,8 @@ tolerancia_ritmo = 0.8     # se considera "atrasado" si llevás menos del 80% de
 recordar_cada_min = 30     # cada cuánto molesta (se acorta a medida que se acerca la hora límite)
 recordar_minimo_min = 10
 interes = 0.25             # lo que falta pasa a mañana +25%
+deuda_en_sp = true         # la deuda aparece como tarea "Deuda de estudio: N min" en Super Productivity
+objetivo_desde_sp = true   # true = el objetivo del día es la suma de las estimaciones de tus tareas de estudio en Today
 deuda_maxima_min = 120
 
 [plan_diario.objetivo_min]

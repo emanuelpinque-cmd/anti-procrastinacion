@@ -27,6 +27,97 @@ RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 POPUP = os.path.join(RAIZ, "vigilante", "popup.py")
 APP = os.path.join(RAIZ, "vigilante", "app.py")
 DIAS = ["lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo"]
+DEUDA_TITULO = "Deuda de estudio"
+
+
+# ---------------------------------------------------------------------- Super Productivity
+def _sp_abierto():
+    r = subprocess.run(["pgrep", "-f", "[s]uper-productivity"], capture_output=True)
+    return r.returncode == 0
+
+
+class DatosSP:
+    """Today's study tasks from Super Productivity (via the plugin), refreshed every 10 min."""
+
+    def __init__(self):
+        self.datos = None
+        self.ts = 0.0
+
+    def obtener(self, forzar=False):
+        if not forzar and time.time() - self.ts < 600:
+            return self.datos
+        self.ts = time.time()
+        if not _sp_abierto():
+            return self.datos
+        try:
+            from . import sp_cmd
+            antes = os.path.getmtime(sp_cmd.EXPORT) if os.path.exists(sp_cmd.EXPORT) else 0
+            r = sp_cmd.enviar([{"op": "exportar"}], espera=10)
+            if r is not None and os.path.exists(sp_cmd.EXPORT) and os.path.getmtime(sp_cmd.EXPORT) > antes:
+                with open(sp_cmd.EXPORT) as f:
+                    self.datos = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            pass
+        return self.datos
+
+
+def tareas_de_hoy(cfg, datos):
+    """Study tasks planned for today in SP (parent tasks with dueDay today or the 'Today' tag)."""
+    if not datos:
+        return []
+    hoy = datetime.date.today().isoformat()
+    etiquetas = [e.lower() for e in cfg.get("superproductivity", {}).get("etiquetas_estudio", ["estudio"])]
+    lista = []
+    for t in datos["tareas"]:
+        if t["hecha"] or t["padre"]:
+            continue
+        de_hoy = t.get("dueDay") == hoy or "Today" in t["etiquetas"]
+        estudio = any(e.lower() in etiquetas for e in t["etiquetas"])
+        if de_hoy and estudio:
+            lista.append({"id": t["id"], "titulo": t["titulo"], "estimado": t.get("estimado_min", 0)})
+    return lista
+
+
+def minutos_por_tarea(muestras, segundos_muestra):
+    """Verified minutes per task title (the watcher writes 'Parent > Subtask'; we group by parent)."""
+    por = {}
+    for m in muestras:
+        if m.get("s") and m.get("e", "vigilando") == "vigilando":
+            titulo = m["s"].split(" > ")[0]
+            por[titulo] = por.get(titulo, 0) + segundos_muestra
+    return {t: round(s / 60) for t, s in por.items()}
+
+
+def actualizar_deuda_en_sp(deuda_min, fecha_origen):
+    """Debt as a task in SP for tomorrow (or mark it done when paid)."""
+    try:
+        from . import sp_cmd
+        if not _sp_abierto():
+            return False
+        datos = sp_cmd.exportar()
+        if datos is None:
+            return False
+        abiertas = [t for t in datos["tareas"] if t["titulo"].startswith(DEUDA_TITULO) and not t["hecha"]]
+        manana = (datetime.date.today() + datetime.timedelta(days=1)).isoformat()
+        comandos = []
+        if deuda_min > 0:
+            titulo = "%s: %d min" % (DEUDA_TITULO, deuda_min)
+            notas = "Lo que faltó del plan diario del %s (+interés). Se paga con estudio verificado." % fecha_origen
+            if abiertas:
+                comandos.append({"op": "updateTask", "taskId": abiertas[0]["id"],
+                                 "cambios": {"title": titulo, "timeEstimate": deuda_min * 60000,
+                                             "dueDay": manana, "notes": notas}})
+            else:
+                comandos.append({"op": "addTask", "title": titulo, "etiquetas": ["estudio"],
+                                 "estimado_min": deuda_min, "dueDay": manana, "notes": notas})
+        else:
+            for t in abiertas:
+                comandos.append({"op": "updateTask", "taskId": t["id"], "cambios": {"isDone": True}})
+        if comandos:
+            sp_cmd.enviar(comandos, espera=15)
+        return True
+    except (OSError, json.JSONDecodeError):
+        return False
 
 
 def _hora(texto, fecha):
@@ -48,10 +139,15 @@ def guardar(datos):
         json.dump(datos, f, ensure_ascii=False, indent=1)
 
 
-def objetivo(cfg, fecha, datos):
-    """Base minutes for that weekday + debt carried from previous days."""
+def objetivo(cfg, fecha, datos, tareas_sp=None):
+    """Base minutes for that weekday + debt carried from previous days.
+    With objetivo_desde_sp: the base is the sum of today's SP study estimates (between base and 2x base)."""
     pcfg = cfg.get("plan_diario", {})
     base = pcfg.get("objetivo_min", {}).get(DIAS[fecha.weekday()], 0)
+    if pcfg.get("objetivo_desde_sp", False) and tareas_sp and base > 0:
+        suma = sum(t["estimado"] for t in tareas_sp if not t["titulo"].startswith(DEUDA_TITULO))
+        if suma > 0:
+            base = min(2 * base, max(base, suma))
     dia = datos["dias"].get(fecha.isoformat())
     if dia is not None:
         return dia["objetivo"], dia["deuda_entrada"]
@@ -118,6 +214,7 @@ class Supervisor:
     """Checked every minute by the bitácora service."""
 
     def __init__(self):
+        self.sp = DatosSP()
         self.ultimo_aviso = 0.0
         self.avisos = 0
         self.felicitado = ""
@@ -130,7 +227,8 @@ class Supervisor:
         hoy = datetime.date.today()
         ahora = datetime.datetime.now()
         datos = cargar()
-        obj, deuda = objetivo(cfg, hoy, datos)
+        tareas_sp = tareas_de_hoy(cfg, self.sp.obtener())
+        obj, deuda = objetivo(cfg, hoy, datos, tareas_sp)
         if hoy.isoformat() < pcfg.get("desde", "2000-01-01"):
             obj = 0   # the plan has not started yet: the day is free
             deuda = 0
@@ -143,7 +241,10 @@ class Supervisor:
         esperado = round(obj * fraccion * pcfg.get("tolerancia_ritmo", 0.8))
         en_sesion = bool(muestras_hoy) and bool(muestras_hoy[-1].get("s")) \
             and time.time() - muestras_hoy[-1]["t"] < 30
-        estado = {"fecha": hoy.isoformat(), "objetivo": obj, "deuda": deuda, "hecho": hecho,
+        por_tarea = minutos_por_tarea(muestras_hoy, segundos_muestra)
+        tareas = [{"titulo": t["titulo"], "estimado": t["estimado"], "hecho": por_tarea.get(t["titulo"], 0)}
+                  for t in tareas_sp]
+        estado = {"fecha": hoy.isoformat(), "objetivo": obj, "deuda": deuda, "hecho": hecho, "tareas": tareas,
                   "esperado": esperado, "limite": pcfg.get("hora_limite", "22:00"), "ts": int(time.time()),
                   "racha": (datos["dias"].get((hoy - datetime.timedelta(days=1)).isoformat()) or {}).get("racha", 0)}
         os.makedirs(os.path.dirname(HOY), exist_ok=True)
@@ -158,6 +259,8 @@ class Supervisor:
         if ahora >= limite:
             if not datos["dias"].get(hoy.isoformat(), {}).get("cerrado"):
                 r = cerrar_dia(cfg, hoy, hecho)
+                if cfg.get("plan_diario", {}).get("deuda_en_sp", True):
+                    actualizar_deuda_en_sp(r["deuda_salida"], hoy.isoformat())
                 self._popup(1 if r["resultado"] == "cumplido" else 2,
                             "PLAN DE HOY: " + r["resultado"].upper(),
                             "Hiciste %d de %d min verificados. %s" % (
@@ -197,9 +300,14 @@ class Supervisor:
             donde = " Y en este momento estás en ocio."
         elif ahora_cat == "muerto":
             donde = " Y en este momento estás saltando entre ventanas sin hacer nada."
+        sugerida = ""
+        pendientes = [t for t in tareas if t["estimado"] > t["hecho"]]
+        if pendientes:
+            t = max(pendientes, key=lambda x: x["estimado"] - x["hecho"])
+            sugerida = " Te toca: %s (%d de %d min)." % (t["titulo"], t["hecho"], t["estimado"])
         texto = ("Llevás %d de %d min de estudio verificado (deuda incluida: %d). Te faltan %d y quedan %d min "
-                 "hasta las %s.%s Abrí Vigilante y arrancá un pomodoro." % (
-                     hecho, obj, deuda, falta, restante_min, pcfg.get("hora_limite", "22:00"), donde))
+                 "hasta las %s.%s%s Abrí Vigilante y arrancá un pomodoro." % (
+                     hecho, obj, deuda, falta, restante_min, pcfg.get("hora_limite", "22:00"), donde, sugerida))
         self._popup(nivel, "ESTUDIÁ" if nivel < 3 else "NO LLEGÁS", texto)
         if not _app_abierta():
             subprocess.Popen(["/usr/bin/python3", APP], env=_entorno_grafico(), stdout=subprocess.DEVNULL,
@@ -235,6 +343,12 @@ def texto_estado():
         L.append("Plan de hoy: %d / %d min de estudio verificado (%s)" % (h["hecho"], h["objetivo"], estado))
         L.append("  deuda incluida: %d min · a esta hora deberías llevar ~%d · límite %s · racha %d" % (
             h["deuda"], h["esperado"], h["limite"], h.get("racha", 0)))
+    if h and h.get("tareas"):
+        L.append("")
+        L.append("Tareas de estudio de hoy (Super Productivity):")
+        for t in h["tareas"]:
+            marca = "✅" if t["estimado"] and t["hecho"] >= t["estimado"] else "  "
+            L.append("  %s %-50s %3d / %3d min" % (marca, t["titulo"][:50], t["hecho"], t["estimado"]))
     datos = cargar()
     dias = sorted(datos["dias"].items())[-7:]
     if dias:
