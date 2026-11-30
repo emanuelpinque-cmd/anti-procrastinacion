@@ -215,3 +215,38 @@ class Supervisor:
         subprocess.Popen(["notify-send", "-a", "Vigilante", "-u", "critical" if nivel >= 2 else "normal",
                           titulo, texto], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True)
+
+
+def texto_estado():
+    """Readable status: today + last 7 days (used by `python -m vigilante.plan_diario` and 'Mi día')."""
+    L = []
+    try:
+        with open(HOY) as f:
+            h = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        h = None
+    if h is None or h.get("fecha") != datetime.date.today().isoformat():
+        L.append("Plan de hoy: sin datos (¿está corriendo la bitácora?)")
+    elif h["objetivo"] <= 0:
+        L.append("Plan de hoy: libre")
+    else:
+        estado = "cumplido ✅" if h["hecho"] >= h["objetivo"] else (
+            "al día" if h["hecho"] >= h["esperado"] else "ATRASADO ⚠")
+        L.append("Plan de hoy: %d / %d min de estudio verificado (%s)" % (h["hecho"], h["objetivo"], estado))
+        L.append("  deuda incluida: %d min · a esta hora deberías llevar ~%d · límite %s · racha %d" % (
+            h["deuda"], h["esperado"], h["limite"], h.get("racha", 0)))
+    datos = cargar()
+    dias = sorted(datos["dias"].items())[-7:]
+    if dias:
+        L.append("")
+        L.append("Últimos días:")
+        for fecha, d in dias:
+            L.append("  %s  %3d / %3d min  %-12s deuda→%d  racha %d" % (
+                fecha, d["hecho"], d["objetivo"], d["resultado"], d["deuda_salida"], d["racha"]))
+    L.append("")
+    L.append("Deuda actual para el próximo día: %d min" % datos.get("deuda_min", 0))
+    return "\n".join(L)
+
+
+if __name__ == "__main__":
+    print(texto_estado())

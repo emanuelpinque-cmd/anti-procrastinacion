@@ -530,6 +530,8 @@ if __name__ == "__main__":
         registrar()
     elif orden == "hoy":
         r = resumir(datetime.date.today().isoformat())
+        print(plan_diario.texto_estado())
+        print()
         print(markdown(r) if r else "Todavía no hay datos de hoy.")
     elif orden == "clasificar":
         n = aprender_desconocidos(datetime.date.today().isoformat(), cfgmod.cargar(),
