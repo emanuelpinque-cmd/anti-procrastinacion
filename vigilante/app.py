@@ -440,16 +440,10 @@ class App:
                                capture_output=True)
 
     def mi_dia(self):
-        """Today's activity summary (bitácora) in a small window."""
-        r = subprocess.run([PYTHON, "-m", "vigilante.bitacora", "hoy"], cwd=RAIZ, capture_output=True, text=True)
-        texto = r.stdout or "Todavía no hay datos de hoy (¿está corriendo la bitácora?)."
-        v = tk.Toplevel(self.raiz)
-        v.title("Mi día")
-        v.configure(bg=FONDO)
-        caja = tk.Text(v, font=("Monospace", -16), bg=PANEL, fg=TEXTO, wrap="none", width=96, height=34)
-        caja.pack(fill="both", expand=True, padx=12, pady=12)
-        caja.insert("1.0", texto.replace("```", "").replace("| ---", "|----"))
-        caja.config(state="disabled")
+        """Visual dashboard (today + history) as a local HTML page in the browser."""
+        self.lbl_estado.config(text="Armando el panel de tu día...", fg=AZUL)
+        subprocess.Popen([PYTHON, "-m", "vigilante.panel", "--abrir"], cwd=RAIZ, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
 
     def sesion_fotos(self):
         """Guided photo session (popups tell you when to use the phone). Not during a session."""

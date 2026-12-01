@@ -255,6 +255,26 @@ def piso_actual():
     return int(u.get("piso_min_diario", 0))
 
 
+def vencimiento(cfg, historial_plan):
+    """When the next evaluation is due (datetime), or None if there are not enough closed days yet.
+    - after an evaluation: that date + cada_dias, at `hora`;
+    - the first one: the day after the cada_dias-th closed plan day, at `hora`.
+    If the PC is off at that moment it runs as soon as it is on again (now >= due)."""
+    ecfg = cfg.get("evaluacion_periodica", {})
+    cada = ecfg.get("cada_dias", 3)
+    h, m = ecfg.get("hora", "21:00").split(":")
+    u = _cargar(ULTIMA)
+    if u and u.get("fecha"):
+        dia = datetime.date.fromisoformat(u["fecha"]) + datetime.timedelta(days=cada)
+    else:
+        cerrados = sorted(f for f, d in historial_plan.get("dias", {}).items()
+                          if d.get("cerrado") and d.get("resultado") != "libre")
+        if len(cerrados) < cada:
+            return None
+        dia = datetime.date.fromisoformat(cerrados[cada - 1]) + datetime.timedelta(days=1)
+    return datetime.datetime.combine(dia, datetime.time(int(h), int(m)))
+
+
 def toca_evaluar(cada_dias):
     u = _cargar(ULTIMA)
     if not u:

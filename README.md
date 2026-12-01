@@ -165,6 +165,9 @@ Super Productivity, porque los podés modificar.
   **piso de minutos diarios**. El plan exige como mínimo ese piso los días hábiles: **bajar objetivos en
   la config o en SP no lo baja.**
 - Arranca cuando hay al menos 3 días de plan cerrados, y solo mira días desde que empezó el plan.
+- **Si la PC está apagada a la hora de la evaluación, corre apenas la prendas** (cualquier hora) y avisa
+  que fue atrasada. **Si apagaste la PC antes del cierre del día (22:00)**, al prenderla se cierran todos
+  los días pendientes con el estudio verificado de cada uno: apagar la PC no esquiva la deuda.
 - Los resultados quedan en `~/.local/share/vigilante/evaluaciones/` (`.md` y `.json`) y te llegan con un
   popup. Para correrla a mano: `uv run python -m vigilante.evaluacion_periodica`.
 - Probada con trampas simuladas en SP y en la config: las detectó todas y citó la evidencia.
@@ -197,7 +200,21 @@ arranca al iniciar sesión, y es local: sin cámara ni Claude. Consume ~0,1% de 
 - **Archivos** (fuera de git), en `~/.local/share/vigilante/bitacora/`:
   - `crudo/`: las muestras, que se borran a los 7 días;
   - `dias/AAAA-MM-DD.md` y `.json`: el resumen, que se conserva.
-- **Ver el día:** botón **📊 Mi día** en la app, o `uv run python -m vigilante.bitacora hoy`.
+- **Ver el día: botón 📊 Mi día** en la app. Abre en el navegador un **panel visual** (HTML local, nada sale
+  de la PC) con:
+  - el plan de hoy, con la marca de cuánto deberías llevar;
+  - la deuda y la racha;
+  - el tiempo activo;
+  - **cuándo es la próxima evaluación de Claude**;
+  - la línea de tiempo de hoy, con tooltips de qué estabas haciendo;
+  - los momentos de ocio y de tiempo muerto;
+  - el historial de días apilado por categoría (con vista de tabla);
+  - estudio verificado contra objetivo por día;
+  - la última evaluación de Claude con sus trampas detectadas;
+  - las sesiones con su concentración, nota y link al reporte.
+
+  Por terminal: `uv run python -m vigilante.panel --abrir` (o `uv run python -m vigilante.bitacora hoy`
+  para la versión en texto).
 - **Servicio:** `systemctl --user status vigilante-bitacora`. La unidad está en `instalar/`.
   - Instalar: copiarla a `~/.config/systemd/user/` y correr
     `systemctl --user enable --now vigilante-bitacora`.

@@ -150,6 +150,12 @@ def registrar():
     os.makedirs(CRUDO, exist_ok=True)
     pendientes()
     limpiar()
+    try:
+        cerrados = plan_diario.cerrar_pendientes(cfgmod.cargar(), cargar_muestras)
+        if cerrados:
+            print("plan: días cerrados al arrancar:", cerrados, flush=True)
+    except Exception as e:
+        print("cerrar pendientes falló:", e, flush=True)
     actividad = Actividad()
     ultimo_dia = datetime.date.today()
     ultima_clasificacion = time.time()
@@ -179,10 +185,9 @@ def registrar():
                 print("clasificar falló:", e, flush=True)
         hoy = datetime.date.today()
         if hoy != ultimo_dia:
-            # Close yesterday's plan if the deadline check did not (PC asleep at that hour)
+            # Close yesterday (and any older pending day) if the 22:00 check did not run
             try:
-                plan_diario.cerrar_dia(cfgmod.cargar(), ultimo_dia,
-                                       plan_diario.minutos_verificados(hoy_muestras, MUESTRA_S))
+                plan_diario.cerrar_pendientes(cfgmod.cargar(), cargar_muestras)
             except Exception as e:
                 print("cerrar plan falló:", e, flush=True)
             hoy_muestras = []

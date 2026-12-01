@@ -181,6 +181,13 @@ def cerrar_dia(cfg, fecha, hecho):
     datos = cargar()
     if fecha.isoformat() in datos["dias"] and datos["dias"][fecha.isoformat()].get("cerrado"):
         return datos["dias"][fecha.isoformat()]
+    # Days before the plan started are free: no target, no debt (bug fixed 2026-12-01: the midnight
+    # close did not check `desde` and charged 120 min of debt for a free day)
+    if fecha.isoformat() < pcfg.get("desde", "2000-01-01"):
+        datos["dias"][fecha.isoformat()] = {"objetivo": 0, "deuda_entrada": 0, "hecho": hecho, "resultado": "libre",
+                                            "deuda_salida": 0, "racha": 0, "cerrado": True}
+        guardar(datos)
+        return datos["dias"][fecha.isoformat()]
     obj, deuda_entrada = objetivo(cfg, fecha, datos)
     falta = max(0, obj - hecho)
     if falta > 0:
@@ -199,6 +206,30 @@ def cerrar_dia(cfg, fecha, hecho):
     datos["deuda_min"] = deuda
     guardar(datos)
     return datos["dias"][fecha.isoformat()]
+
+
+def cerrar_pendientes(cfg, muestras_de):
+    """Close every unclosed day from the plan start up to yesterday (PC was off at 22:00 or at midnight).
+    Turning the PC off no longer skips the debt. muestras_de(fecha) -> raw bitácora samples of that day."""
+    pcfg = cfg.get("plan_diario", {})
+    desde = pcfg.get("desde", "")
+    if not desde:
+        return []
+    datos = cargar()
+    fecha = datetime.date.fromisoformat(desde)
+    ayer = datetime.date.today() - datetime.timedelta(days=1)
+    cerrados = []
+    ultimo = None
+    while fecha <= ayer:
+        if not datos["dias"].get(fecha.isoformat(), {}).get("cerrado"):
+            hecho = minutos_verificados(muestras_de(fecha.isoformat()), 5)
+            ultimo = cerrar_dia(cfg, fecha, hecho)
+            cerrados.append(fecha.isoformat())
+            datos = cargar()
+        fecha = fecha + datetime.timedelta(days=1)
+    if ultimo is not None and pcfg.get("deuda_en_sp", True):
+        actualizar_deuda_en_sp(ultimo["deuda_salida"], cerrados[-1])
+    return cerrados
 
 
 def _entorno_grafico():
@@ -336,17 +367,19 @@ class Supervisor:
             self.ultima_foto = time.time()
             ep.foto_del_dia(cfg, datos_sp)
         ecfg = cfg.get("evaluacion_periodica", {})
-        hora = _hora(ecfg.get("hora", "21:00"), datetime.date.today())
-        cerrados = sum(1 for d in cargar()["dias"].values() if d.get("cerrado"))
-        if ecfg.get("activa", True) and cerrados >= ecfg.get("cada_dias", 3) \
-                and datetime.datetime.now() >= hora and ep.toca_evaluar(ecfg.get("cada_dias", 3)) \
+        vence = ep.vencimiento(cfg, cargar())
+        if ecfg.get("activa", True) and vence is not None and datetime.datetime.now() >= vence \
                 and time.time() - getattr(self, "ultimo_intento_eval", 0) > 3600:
             self.ultimo_intento_eval = time.time()
             r, info = ep.evaluar(cfg, ecfg.get("cada_dias", 3))
             if r is not None:
+                atrasada = ""
+                if (datetime.datetime.now() - vence).total_seconds() > 2 * 3600:
+                    atrasada = " (Atrasada: le tocaba el %s, la PC estaba apagada.)" % vence.strftime("%d/%m %H:%M")
                 nivel = 1 if r["honestidad"] == "bien" and r["nota"] >= 7 else (3 if r["honestidad"] == "trampa" else 2)
                 self._popup(nivel, "EVALUACIÓN DE CLAUDE: %s/10" % r["nota"],
-                            "%s Piso desde ahora: %d min por día hábil." % (r["mensaje"][:400], r["piso_min_diario"]))
+                            "%s Piso desde ahora: %d min por día hábil.%s" % (r["mensaje"][:400], r["piso_min_diario"],
+                                                                            atrasada))
 
     def _popup(self, nivel, titulo, texto):
         if self.popup is not None and self.popup.poll() is None:
