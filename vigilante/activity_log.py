@@ -4,17 +4,18 @@ Runs always (systemd user service), separate from the watcher. Every 5 s it writ
 active window and whether you are touching the PC (keyboard/mouse activity, never WHAT
 you type). Each day is summarized into blocks:
 
-    estudio       study apps/pages, or a watcher session running
-    ocio          YouTube (not music), social media... in the active window
-    musica        a music tab in the active window (nightcore, YouTube Music)
-    muerto        "dead time": jumping between windows without staying anywhere
-    ausente       no keyboard/mouse for 5+ min (PC left on), unless watching a video
-    otro          everything else (terminal, file manager, settings...)
+    study         study apps/pages, or a watcher session running
+    leisure       YouTube (not music), social media... in the active window
+    music         a music tab in the active window (nightcore, YouTube Music)
+    dead          "dead time": jumping between windows without staying anywhere
+    absent        no keyboard/mouse for 5+ min (PC left on), unless watching a video
+    other         everything else (terminal, file manager, settings...)
 
-Files (not in git): ~/.local/share/vigilante/bitacora/
-    crudo/YYYY-MM-DD.jsonl   raw samples (deleted after 7 days)
-    dias/YYYY-MM-DD.json     daily summary (kept)
-    dias/YYYY-MM-DD.md       readable daily summary
+Files (not in git): ~/.local/share/vigilante/activity_log/
+    raw/YYYY-MM-DD.jsonl     raw samples (deleted after 7 days)
+    days/YYYY-MM-DD.json     daily summary (kept)
+    days/YYYY-MM-DD.md       readable daily summary
+(older data lives in bitacora/crudo and bitacora/dias: it is read through compat and never touched)
 
     uv run python -m vigilante.activity_log            # run the logger
     uv run python -m vigilante.activity_log today      # summary of today so far
@@ -36,18 +37,22 @@ import sys
 import threading
 import time
 
+from . import compat
 from . import config as cfgmod
 from . import daily_plan
 from .i18n import tr
 
-BASE = os.path.expanduser("~/.local/share/vigilante/bitacora")
-RAW_DIR = os.path.join(BASE, "crudo")
-DAYS_DIR = os.path.join(BASE, "dias")
-WATCHER_STATE_FILE = os.path.expanduser("~/.local/state/vigilante/estado_vigilante.json")
-LEARNED_FILE = os.path.join(BASE, "clasificaciones.json")   # patterns Haiku already classified
+BASE = os.path.expanduser("~/.local/share/vigilante/activity_log")
+RAW_DIR = os.path.join(BASE, "raw")
+DAYS_DIR = os.path.join(BASE, "days")
+OLD_BASE = os.path.expanduser("~/.local/share/vigilante/bitacora")      # before the migration (read only)
+OLD_RAW_DIR = os.path.join(OLD_BASE, "crudo")
+OLD_DAYS_DIR = os.path.join(OLD_BASE, "dias")
+WATCHER_STATE_FILE = os.path.expanduser("~/.local/state/vigilante/watcher_state.json")
+LEARNED_FILE = os.path.join(BASE, "classifications.json")   # patterns Haiku already classified
 
 SAMPLE_SECONDS = 5
-CATEGORIES = ["estudio", "ocio", "musica", "muerto", "otro", "ausente"]
+CATEGORIES = ["study", "leisure", "music", "dead", "other", "absent"]
 
 
 # ---------------------------------------------------------------------- input activity
@@ -129,14 +134,12 @@ def active_window():
 
 def watcher_session():
     """(subject, state) of the watcher session running now, or ('', '')."""
-    try:
-        with open(WATCHER_STATE_FILE) as f:
-            d = json.load(f)
-        if d.get("materia") and d.get("estado") in ("vigilando", "pausa", "descanso") \
+    # compat.read_json upgrades the data and falls back to the old estado_vigilante.json
+    d = compat.read_json(WATCHER_STATE_FILE, {})
+    if isinstance(d, dict):
+        if d.get("subject") and d.get("state") in ("watching", "pause", "break") \
                 and time.time() - d.get("ts", 0) < 60:
-            return d["materia"], d["estado"]
-    except (OSError, json.JSONDecodeError):
-        pass
+            return d["subject"], d["state"]
     return "", ""
 
 
@@ -144,10 +147,29 @@ def watcher_session():
 def summarize_pending():
     """Days with raw data but no summary (PC was off at midnight): summarize them now."""
     today = datetime.date.today().isoformat()
-    for path in sorted(glob.glob(os.path.join(RAW_DIR, "*.jsonl"))):
-        date_text = os.path.basename(path)[:10]
-        if date_text < today and not os.path.exists(os.path.join(DAYS_DIR, date_text + ".json")):
+    for date_text in raw_dates():
+        # a summary in the old folder (dias/) also counts: it is read through compat
+        if date_text < today and not has_summary(date_text):
             summarize_day(date_text)
+
+
+def raw_dates():
+    """Dates (YYYY-MM-DD) that have raw samples, in the new or in the old folder."""
+    dates = set()
+    for folder in (RAW_DIR, OLD_RAW_DIR):
+        for path in glob.glob(os.path.join(folder, "*.jsonl")):
+            dates.add(os.path.basename(path)[:10])
+    return sorted(dates)
+
+
+def has_raw(date_text):
+    return os.path.exists(os.path.join(RAW_DIR, date_text + ".jsonl")) \
+        or os.path.exists(os.path.join(OLD_RAW_DIR, date_text + ".jsonl"))
+
+
+def has_summary(date_text):
+    return os.path.exists(os.path.join(DAYS_DIR, date_text + ".json")) \
+        or os.path.exists(os.path.join(OLD_DAYS_DIR, date_text + ".json"))
 
 
 def run():
@@ -173,19 +195,19 @@ def run():
             last_plan_check = time.time()
             try:
                 cfg = cfgmod.load()
-                cat = classify_sample(today_samples[-1], cfg) if today_samples else "otro"
+                cat = classify_sample(today_samples[-1], cfg) if today_samples else "other"
                 supervisor.check(cfg, today_samples, SAMPLE_SECONDS, cat, activity.idle_seconds())
             except Exception as e:
                 print(tr("plan diario falló:", "daily plan failed:"), e, flush=True)
-        # A few times a day (every `clasificar_cada_horas`): ask Haiku about unknown windows that already
+        # A few times a day (every `classify_every_hours`): ask Haiku about unknown windows that already
         # add up to 10+ minutes today. Only calls Claude if there is something new.
-        every = cfgmod.load().get("bitacora", {}).get("clasificar_cada_horas", 4) * 3600
+        every = cfgmod.load().get("activity_log", {}).get("classify_every_hours", 4) * 3600
         if time.time() - last_classification > every:
             last_classification = time.time()
             try:
                 cfg = cfgmod.load()
                 learn_unknown(datetime.date.today().isoformat(), cfg,
-                                      cfg.get("bitacora", {}).get("clasificar_minimo_min", 10))
+                                      cfg.get("activity_log", {}).get("classify_min_min", 10))
             except Exception as e:  # never let the logger die because of this
                 print(tr("clasificar falló:", "classify failed:"), e, flush=True)
         today = datetime.date.today()
@@ -200,7 +222,7 @@ def run():
             try:
                 cfg = cfgmod.load()
                 learn_unknown(last_day.isoformat(), cfg,
-                                      cfg.get("bitacora", {}).get("clasificar_minimo_min", 10))
+                                      cfg.get("activity_log", {}).get("classify_min_min", 10))
             except Exception as e:
                 print(tr("clasificar falló:", "classify failed:"), e, flush=True)
             summarize_day(last_day.isoformat())
@@ -224,20 +246,13 @@ def run():
 
 
 def load_samples(date_text):
-    samples = []
-    path = os.path.join(RAW_DIR, date_text + ".jsonl")
-    if os.path.exists(path):
-        with open(path) as f:
-            for line in f:
-                try:
-                    samples.append(json.loads(line))
-                except json.JSONDecodeError:
-                    pass
-    return samples
+    """Raw samples of a day: old file first, then the new one (compat upgrades the "e" values)."""
+    return compat.read_jsonl_lines(os.path.join(RAW_DIR, date_text + ".jsonl"))
 
 
 def clean_old_raw(days=7):
-    """Raw samples older than N days are deleted (the daily summary stays)."""
+    """Raw samples older than N days are deleted (the daily summary stays). Only the new folder:
+    the old files are never deleted."""
     limit = datetime.date.today() - datetime.timedelta(days=days)
     for path in glob.glob(os.path.join(RAW_DIR, "*.jsonl")):
         try:
@@ -245,7 +260,7 @@ def clean_old_raw(days=7):
         except ValueError:
             continue
         summary = os.path.join(DAYS_DIR, date_text.isoformat() + ".json")
-        if date_text < limit and os.path.exists(summary):
+        if date_text < limit and (os.path.exists(summary) or has_summary(date_text.isoformat())):
             os.remove(path)
 
 
@@ -267,49 +282,50 @@ def _strip_browser(title):
 
 
 def load_learned():
-    try:
-        with open(LEARNED_FILE) as f:
-            return json.load(f)
-    except (OSError, json.JSONDecodeError):
-        return {"patrones": {}, "titulos": {}}
+    data = compat.read_json(LEARNED_FILE, None)
+    if not isinstance(data, dict):
+        data = {}
+    data.setdefault("patterns", {})
+    data.setdefault("titles", {})
+    return data
 
 
-_LEARNED_CACHE = {"datos": None, "ts": 0}
+_LEARNED_CACHE = {"data": None, "ts": 0}
 
 
 def learned():
     """Cached for 60 s (the file changes only when Haiku classifies something new)."""
-    if _LEARNED_CACHE["datos"] is None or time.time() - _LEARNED_CACHE["ts"] > 60:
-        _LEARNED_CACHE["datos"] = load_learned()
+    if _LEARNED_CACHE["data"] is None or time.time() - _LEARNED_CACHE["ts"] > 60:
+        _LEARNED_CACHE["data"] = load_learned()
         _LEARNED_CACHE["ts"] = time.time()
-    return _LEARNED_CACHE["datos"]
+    return _LEARNED_CACHE["data"]
 
 
 def classify_sample(m, cfg):
     """Category of one sample (before the dead-time pass)."""
-    b = cfg.get("bitacora", {})
-    lists = cfg.get("listas", {})
+    b = cfg.get("activity_log", {})
+    lists = cfg.get("lists", {})
     watching_video = m.get("fs") and _contains(m["w"], ["youtube", "netflix", "twitch", "prime video", "disney"])
-    if m["i"] >= b.get("ausente_s", 300) and not watching_video:
-        return "ausente"
+    if m["i"] >= b.get("absent_s", 300) and not watching_video:
+        return "absent"
     if m.get("s"):
-        return "estudio"
-    if _contains(m["w"], lists.get("titulos_musica", [])) or "music.youtube" in m["w"].lower() \
+        return "study"
+    if _contains(m["w"], lists.get("music_titles", [])) or "music.youtube" in m["w"].lower() \
             or "youtube music" in m["w"].lower():
-        return "musica"
-    if _contains(m["w"], b.get("ocio_titulos", [])) or _contains(m["c"], b.get("ocio_apps", [])):
-        return "ocio"
-    if _contains(m["w"], b.get("estudio_titulos", [])) or _contains(m["c"], b.get("estudio_apps", [])):
-        return "estudio"
+        return "music"
+    if _contains(m["w"], b.get("leisure_titles", [])) or _contains(m["c"], b.get("leisure_apps", [])):
+        return "leisure"
+    if _contains(m["w"], b.get("study_titles", [])) or _contains(m["c"], b.get("study_apps", [])):
+        return "study"
     # Learned by Haiku: exact title first, then general patterns
     ap = learned()
     key = m["c"] + "|" + _strip_browser(m["w"])
-    if key in ap["titulos"]:
-        return ap["titulos"][key]
-    for pattern, cat in ap["patrones"].items():
+    if key in ap["titles"]:
+        return ap["titles"][key]
+    for pattern, cat in ap["patterns"].items():
         if pattern.lower() in m["w"].lower() or pattern.lower() == m["c"].lower():
             return cat
-    return "otro"
+    return "other"
 
 
 CLASSIFY_SCHEMA = {
@@ -321,10 +337,10 @@ CLASSIFY_SCHEMA = {
                 "type": "object",
                 "properties": {
                     "n": {"type": "integer"},
-                    "categoria": {"type": "string", "enum": ["estudio", "ocio", "musica", "otro"]},
-                    "patron": {"type": "string"},
+                    "category": {"type": "string", "enum": ["study", "leisure", "music", "other"]},
+                    "pattern": {"type": "string"},
                 },
-                "required": ["n", "categoria", "patron"],
+                "required": ["n", "category", "pattern"],
             },
         },
     },
@@ -333,82 +349,76 @@ CLASSIFY_SCHEMA = {
 
 
 def learn_unknown(date_text, cfg, min_minutes=10):
-    """Windows still 'otro' that add up to `min_minutes` minutes today -> ask Haiku (text only, no
+    """Windows still 'other' that add up to `min_minutes` minutes today -> ask Haiku (text only, no
     screenshots) whether they are study or leisure, and remember the answer for good."""
     from . import claude_cli
-    path = os.path.join(RAW_DIR, date_text + ".jsonl")
-    if not os.path.exists(path):
+    if not has_raw(date_text):
         return 0
     seconds_by_key = {}
-    with open(path) as f:
-        for line in f:
-            try:
-                m = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if m.get("w") and classify_sample(m, cfg) == "otro":
-                key = m["c"] + "|" + _strip_browser(m["w"])
-                seconds_by_key[key] = seconds_by_key.get(key, 0) + SAMPLE_SECONDS
+    for m in load_samples(date_text):
+        if m.get("w") and classify_sample(m, cfg) == "other":
+            key = m["c"] + "|" + _strip_browser(m["w"])
+            seconds_by_key[key] = seconds_by_key.get(key, 0) + SAMPLE_SECONDS
     ap = load_learned()
     pending = [k for k, s in sorted(seconds_by_key.items(), key=lambda x: -x[1])
-                  if s >= min_minutes * 60 and k not in ap["titulos"] and k not in ap.get("revisados", {})][:15]
+                  if s >= min_minutes * 60 and k not in ap["titles"] and k not in ap.get("reviewed", {})][:15]
     if not pending:
         return 0
     per = cfg.get("personal", {})
-    subjects = [c["materia"] for c in cfg.get("clases", [])]
+    subjects = [c["subject"] for c in cfg.get("lessons", [])]
     lines = [tr("%d. app=%s | título=%s | %d min hoy", "%d. app=%s | title=%s | %d min today") % (i, k.split("|", 1)[0], k.split("|", 1)[1][:120],
                                                        seconds_by_key[k] // 60) for i, k in enumerate(pending)]
     text = tr("Clasificá estas ventanas en las que un estudiante pasó tiempo hoy.\n"
               "Él: %s. Materias/temas: %s. Objetivos: %s.\n"
-              "Categorías: estudio (material de la facultad, programar sus proyectos, documentación, trámites "
-              "de la carrera), ocio (entretenimiento, redes, videos que no son de estudio, compras, juegos), "
-              "musica (reproducir música), otro (herramientas del sistema, configuración, cosas neutras).\n"
-              "'patron': un texto corto y general que identifique al sitio o app para clasificar futuras "
+              "Categorías: study (material de la facultad, programar sus proyectos, documentación, trámites "
+              "de la carrera), leisure (entretenimiento, redes, videos que no son de estudio, compras, juegos), "
+              "music (reproducir música), other (herramientas del sistema, configuración, cosas neutras).\n"
+              "'pattern': un texto corto y general que identifique al sitio o app para clasificar futuras "
               "ventanas parecidas (ej. el dominio o el nombre de la app). Vacío si el título es demasiado "
               "específico o ambiguo.\n\n%s",
               "Classify these windows a student spent time on today.\n"
               "Student: %s. Subjects/topics: %s. Goals: %s.\n"
-              "Categories: estudio (study: university material, programming their own projects, documentation, "
-              "paperwork for the degree), ocio (leisure: entertainment, social media, non-study videos, shopping, "
-              "games), musica (playing music), otro (other: system tools, settings, neutral things).\n"
-              "'patron': a short, general text that identifies the site or app, to classify similar windows "
+              "Categories: study (university material, programming their own projects, documentation, "
+              "paperwork for the degree), leisure (entertainment, social media, non-study videos, shopping, "
+              "games), music (playing music), other (system tools, settings, neutral things).\n"
+              "'pattern': a short, general text that identifies the site or app, to classify similar windows "
               "in the future (e.g. the domain or the app name). Empty if the title is too specific or "
               "ambiguous.\n\n%s") % (
-                  per.get("quien", tr("estudiante", "student")), ", ".join(subjects) or tr("sus materias", "their subjects"),
-                  "; ".join(per.get("objetivos", [])), "\n".join(lines))
-    m = cfg["modelos"]
-    res, info = claude_cli.ask(m["rutina"], tr("Clasificás actividad de una PC. Respondé solo el JSON pedido.",
+                  per.get("who", tr("estudiante", "student")), ", ".join(subjects) or tr("sus materias", "their subjects"),
+                  "; ".join(per.get("goals", [])), "\n".join(lines))
+    m = cfg["models"]
+    res, info = claude_cli.ask(m["routine"], tr("Clasificás actividad de una PC. Respondé solo el JSON pedido.",
                                               "You classify activity on a PC. Answer only with the requested JSON."),
-                               text, [], CLASSIFY_SCHEMA, m.get("timeout_segundos", 90))
+                               text, [], CLASSIFY_SCHEMA, m.get("timeout_seconds", 90))
     if res is None:
         return 0
-    ap.setdefault("revisados", {})
+    ap.setdefault("reviewed", {})
     new_count = 0
     for it in res["items"]:
         if 0 <= it["n"] < len(pending):
             key = pending[it["n"]]
-            ap["titulos"][key] = it["categoria"]
-            ap["revisados"][key] = date_text
-            pattern = it["patron"].strip()
+            ap["titles"][key] = it["category"]
+            ap["reviewed"][key] = date_text
+            pattern = it["pattern"].strip()
             # Only reasonably specific patterns (avoid things like "a" or "google")
             if len(pattern) >= 5 and pattern.lower() not in ("google", "chrome", "google chrome", "firefox"):
-                ap["patrones"][pattern] = it["categoria"]
+                ap["patterns"][pattern] = it["category"]
             new_count = new_count + 1
     os.makedirs(BASE, exist_ok=True)
     with open(LEARNED_FILE, "w") as f:
         json.dump(ap, f, ensure_ascii=False, indent=1)
-    _LEARNED_CACHE["datos"] = None
-    with open(os.path.join(BASE, "consumo.jsonl"), "a") as f:
-        f.write(json.dumps({"ts": int(time.time()), "uso": "clasificar", "tokens_in": info["tokens_in"],
+    _LEARNED_CACHE["data"] = None
+    with open(os.path.join(BASE, "usage.jsonl"), "a") as f:
+        f.write(json.dumps({"ts": int(time.time()), "usage": "classify", "tokens_in": info["tokens_in"],
                             "tokens_out": info["tokens_out"], "items": new_count}) + "\n")
     return new_count
 
 
 def _mark_dead_time(samples, cats, cfg):
     """Dead time: windows of 3+ minutes jumping between windows (many switches, no study)."""
-    b = cfg.get("bitacora", {})
-    window_s = b.get("muerto_ventana_s", 180)
-    min_switches = b.get("muerto_cambios", 6)
+    b = cfg.get("activity_log", {})
+    window_s = b.get("dead_window_s", 180)
+    min_switches = b.get("dead_changes", 6)
     n = len(samples)
     i = 0
     while i < n:
@@ -419,14 +429,14 @@ def _mark_dead_time(samples, cats, cfg):
         while j + 1 < n and samples[j + 1]["t"] - samples[i]["t"] <= window_s:
             if (samples[j + 1]["c"], samples[j + 1]["w"]) != (samples[j]["c"], samples[j]["w"]):
                 switches = switches + 1
-            if cats[j] == "estudio":
+            if cats[j] == "study":
                 has_study = True
             j = j + 1
         if switches >= min_switches and not has_study:
             k = i
             while k <= j:
-                if cats[k] in ("otro", "ocio"):
-                    cats[k] = "muerto"
+                if cats[k] in ("other", "leisure"):
+                    cats[k] = "dead"
                 k = k + 1
         i = i + 1
     return cats
@@ -436,29 +446,29 @@ def _blocks(samples, cats, min_seconds=120):
     """Consecutive samples of the same category -> blocks; tiny blocks are merged into neighbors."""
     blocks = []
     for m, c in zip(samples, cats):
-        if blocks and blocks[-1]["cat"] == c and m["t"] - blocks[-1]["fin"] <= 3 * SAMPLE_SECONDS:
-            blocks[-1]["fin"] = m["t"]
-            blocks[-1]["ventanas"][m["w"] or m["c"]] = blocks[-1]["ventanas"].get(m["w"] or m["c"], 0) + 1
+        if blocks and blocks[-1]["cat"] == c and m["t"] - blocks[-1]["end"] <= 3 * SAMPLE_SECONDS:
+            blocks[-1]["end"] = m["t"]
+            blocks[-1]["windows"][m["w"] or m["c"]] = blocks[-1]["windows"].get(m["w"] or m["c"], 0) + 1
         else:
-            blocks.append({"cat": c, "inicio": m["t"], "fin": m["t"], "ventanas": {m["w"] or m["c"]: 1}})
-    # Merge blocks shorter than `minimo_s` into the previous one
+            blocks.append({"cat": c, "start": m["t"], "end": m["t"], "windows": {m["w"] or m["c"]: 1}})
+    # Merge blocks shorter than `min_seconds` into the previous one
     clean = []
     for bl in blocks:
-        if clean and bl["fin"] - bl["inicio"] < min_seconds:
-            clean[-1]["fin"] = bl["fin"]
-            for w, k in bl["ventanas"].items():
-                clean[-1]["ventanas"][w] = clean[-1]["ventanas"].get(w, 0) + k
+        if clean and bl["end"] - bl["start"] < min_seconds:
+            clean[-1]["end"] = bl["end"]
+            for w, k in bl["windows"].items():
+                clean[-1]["windows"][w] = clean[-1]["windows"].get(w, 0) + k
         elif clean and clean[-1]["cat"] == bl["cat"]:
-            clean[-1]["fin"] = bl["fin"]
-            for w, k in bl["ventanas"].items():
-                clean[-1]["ventanas"][w] = clean[-1]["ventanas"].get(w, 0) + k
+            clean[-1]["end"] = bl["end"]
+            for w, k in bl["windows"].items():
+                clean[-1]["windows"][w] = clean[-1]["windows"].get(w, 0) + k
         else:
             clean.append(bl)
     for bl in clean:
-        top = sorted(bl["ventanas"].items(), key=lambda x: -x[1])[:3]
-        bl["principal"] = [w for w, _ in top]
-        bl["min"] = round((bl["fin"] - bl["inicio"] + SAMPLE_SECONDS) / 60)
-        del bl["ventanas"]
+        top = sorted(bl["windows"].items(), key=lambda x: -x[1])[:3]
+        bl["main"] = [w for w, _ in top]
+        bl["min"] = round((bl["end"] - bl["start"] + SAMPLE_SECONDS) / 60)
+        del bl["windows"]
     return clean
 
 
@@ -466,16 +476,7 @@ def summarize_day(date_text, cfg=None):
     """Build the daily summary (json + md). Returns the summary dict or None."""
     if cfg is None:
         cfg = cfgmod.load()
-    path = os.path.join(RAW_DIR, date_text + ".jsonl")
-    if not os.path.exists(path):
-        return None
-    samples = []
-    with open(path) as f:
-        for line in f:
-            try:
-                samples.append(json.loads(line))
-            except json.JSONDecodeError:
-                pass
+    samples = load_samples(date_text)
     if not samples:
         return None
     cats = [classify_sample(m, cfg) for m in samples]
@@ -483,7 +484,7 @@ def summarize_day(date_text, cfg=None):
     totals = {c: 0 for c in CATEGORIES}
     for c in cats:
         totals[c] = totals[c] + SAMPLE_SECONDS
-    totales_min = {c: round(s / 60) for c, s in totals.items()}
+    totals_min = {c: round(s / 60) for c, s in totals.items()}
     blocks = _blocks(samples, cats)
 
     # Dead time and leisure moments, with what came right before (patterns)
@@ -491,20 +492,20 @@ def summarize_day(date_text, cfg=None):
     i = 0
     while i < len(blocks):
         bl = blocks[i]
-        if bl["cat"] in ("muerto", "ocio") and bl["min"] >= 5:
+        if bl["cat"] in ("dead", "leisure") and bl["min"] >= 5:
             before = blocks[i - 1] if i > 0 else None
             moments.append({
-                "hora": datetime.datetime.fromtimestamp(bl["inicio"]).strftime("%H:%M"),
-                "cat": bl["cat"], "min": bl["min"], "que": bl["principal"][:2],
-                "antes": "%s (%s)" % (before["cat"], (before["principal"] or [""])[0][:50]) if before else "",
+                "time": datetime.datetime.fromtimestamp(bl["start"]).strftime("%H:%M"),
+                "cat": bl["cat"], "min": bl["min"], "what": bl["main"][:2],
+                "before": "%s (%s)" % (before["cat"], (before["main"] or [""])[0][:50]) if before else "",
             })
         i = i + 1
 
-    summary = {"fecha": date_text, "totales_min": totales_min, "bloques": [
-        {"inicio": datetime.datetime.fromtimestamp(b["inicio"]).strftime("%H:%M"),
-         "fin": datetime.datetime.fromtimestamp(b["fin"]).strftime("%H:%M"),
-         "cat": b["cat"], "min": b["min"], "principal": b["principal"]} for b in blocks],
-        "momentos": moments}
+    summary = {"date": date_text, "totals_min": totals_min, "blocks": [
+        {"start": datetime.datetime.fromtimestamp(b["start"]).strftime("%H:%M"),
+         "end": datetime.datetime.fromtimestamp(b["end"]).strftime("%H:%M"),
+         "cat": b["cat"], "min": b["min"], "main": b["main"]} for b in blocks],
+        "moments": moments}
     os.makedirs(DAYS_DIR, exist_ok=True)
     with open(os.path.join(DAYS_DIR, date_text + ".json"), "w") as f:
         json.dump(summary, f, ensure_ascii=False, indent=1)
@@ -513,40 +514,46 @@ def summarize_day(date_text, cfg=None):
     return summary
 
 
-ICONS = {"estudio": "📚", "ocio": "📺", "musica": "🎵", "muerto": "🌀", "otro": "💻", "ausente": "💤"}
+ICONS = {"study": "📚", "leisure": "📺", "music": "🎵", "dead": "🌀", "other": "💻", "absent": "💤"}
 
 
 def _category_label(cat):
-    """Category name as shown in the markdown (the persisted values stay in Spanish)."""
-    labels = {"estudio": tr("estudio", "study"), "ocio": tr("ocio", "leisure"), "musica": tr("musica", "music"),
-              "muerto": tr("muerto", "dead time"), "otro": tr("otro", "other"), "ausente": tr("ausente", "away")}
+    """Category name as shown in the markdown (the persisted values are English)."""
+    labels = {"study": tr("estudio", "study"), "leisure": tr("ocio", "leisure"), "music": tr("musica", "music"),
+              "dead": tr("muerto", "dead time"), "other": tr("otro", "other"), "absent": tr("ausente", "away")}
     return labels.get(cat, cat)
 
 
+def _before_label(text):
+    """moments[].before is "<category> (<window title>)": only the category word is translated."""
+    head, sep, rest = text.partition(" (")
+    return _category_label(head) + sep + rest
+
+
 def markdown(r):
-    t = r["totales_min"]
-    active = sum(v for k, v in t.items() if k != "ausente")
-    L = [tr("# Bitácora — %s", "# Activity log — %s") % r["fecha"], ""]
+    t = r["totals_min"]
+    active = sum(v for k, v in t.items() if k != "absent")
+    L = [tr("# Bitácora — %s", "# Activity log — %s") % r["date"], ""]
     L.append(tr("| | Minutos | % del tiempo activo |", "| | Minutes | % of active time |"))
     L.append("|---|---|---|")
-    for c in ["estudio", "ocio", "musica", "muerto", "otro"]:
+    for c in ["study", "leisure", "music", "dead", "other"]:
         L.append("| %s %s | %d | %d%% |" % (ICONS[c], _category_label(c), t[c], round(100 * t[c] / active) if active else 0))
-    L.append(tr("| %s ausente (PC prendida sin uso) | %d | — |", "| %s away (PC on but unused) | %d | — |") % (ICONS["ausente"], t["ausente"]))
+    L.append(tr("| %s ausente (PC prendida sin uso) | %d | — |", "| %s away (PC on but unused) | %d | — |") % (ICONS["absent"], t["absent"]))
     L.append("")
-    if r["momentos"]:
+    if r["moments"]:
         L.append(tr("## Ocio y tiempo muerto (5 min o más)", "## Leisure and dead time (5 min or more)"))
         L.append("")
-        for m in r["momentos"]:
+        for m in r["moments"]:
             L.append(tr("- **%s** %s %s %d min: %s — antes: %s", "- **%s** %s %s %d min: %s — before: %s") % (
-                m["hora"], ICONS[m["cat"]], _category_label(m["cat"]), m["min"],
-                " / ".join(x[:60] for x in m["que"]), m["antes"]))
+                m["time"], ICONS[m["cat"]], _category_label(m["cat"]), m["min"],
+                " / ".join(x[:60] for x in m["what"]), _before_label(m["before"])))
         L.append("")
     L.append(tr("## El día", "## The day"))
     L.append("")
     L.append("```")
-    for b in r["bloques"]:
-        L.append("%s-%s  %s %-8s %4d min  %s" % (b["inicio"], b["fin"], ICONS[b["cat"]], _category_label(b["cat"]), b["min"],
-                                                 (b["principal"] or [""])[0][:70]))
+    for b in r["blocks"]:
+        L.append("%s-%s  %s %-8s %4d min  %s" % (b["start"], b["end"], ICONS[b["cat"]], _category_label(b["cat"]), b["min"],
+                                                 (b["main"] or [""])[0][:70]))
     L.append("```")
     return "\n".join(L) + "\n"
 

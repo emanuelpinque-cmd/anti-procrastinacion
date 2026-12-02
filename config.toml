@@ -4,133 +4,133 @@
 
 [general]
 language = "en"   # "en" or "es": language of popups, app, reports and the prompts sent to Claude
-carpeta_sesiones = "sesiones"     # relative to the project, or an absolute path
-tick_segundos = 3                 # how often level 0 runs
-saltear_revisiones = true         # false = Claude always reviews, even if the screen did not change
-max_salteos_seguidos = 2          # still calls Haiku every N skips (so it sees the camera)
-auditoria = true                  # at the end, a big model reviews the session and tunes the system (Opus switch in the app)
-guardar_capturas = true           # save screen + camera of every review in sesiones/<session>/capturas/
+sessions_folder = "sessions"     # relative to the project, or an absolute path
+tick_seconds = 3                 # how often level 0 runs
+skip_reviews = true         # false = Claude always reviews, even if the screen did not change
+max_consecutive_skips = 2          # still calls Haiku every N skips (so it sees the camera)
+audit = true                  # at the end, a big model reviews the session and tunes the system (Opus switch in the app)
+save_captures = true           # save screen + camera of every review in sessions/<session>/captures/
 
 # ---------------------------------------------------------------------------
-# Weekly schedule. Days: lunes martes miercoles jueves viernes sabado domingo (keep them in Spanish)
+# Weekly schedule. Days: monday tuesday wednesday thursday friday saturday sunday
 # Copy one [[clases]] block per class.
-# modelo_evaluacion is optional (if missing, it uses modelos.evaluacion).
+# quiz_model is optional (if missing, it uses models.quiz).
 # ---------------------------------------------------------------------------
-[[clases]]
-dia = "lunes"
-inicio = "14:00"
-fin = "16:00"
-materia = "Materia de ejemplo"
-descripcion = "Reemplazar por la materia real cuando tenga el horario."
-# modelo_evaluacion = "opus"
+[[lessons]]
+day = "monday"
+start = "14:00"
+end = "16:00"
+subject = "Materia de ejemplo"
+description = "Reemplazar por la materia real cuando tenga el horario."
+# quiz_model = "opus"
 
 # ---------------------------------------------------------------------------
 # Lists. Compared in lowercase against the window class (apps)
 # and against the window title (in Chrome it includes the tab title).
 # ---------------------------------------------------------------------------
-[listas]
-apps_permitidas = ["google-chrome", "firefox", "org.pwmt.zathura", "evince", "okular",
+[lists]
+allowed_apps = ["google-chrome", "firefox", "org.pwmt.zathura", "evince", "okular",
                    "obsidian", "foot", "code", "jetbrains-idea", "superproductivity",
                    "vigilante"]   # our own windows (app, popups, evaluation) never trigger reviews
-titulos_permitidos = ["meet", "aula virtual", "campus virtual", "moodle", "google docs", "google drive",
+allowed_titles = ["meet", "aula virtual", "campus virtual", "moodle", "google docs", "google drive",
                       ".pdf"]
-apps_prohibidas = ["steam", "discord", "spotify", "telegram", "whatsapp", "heroic", "lutris"]
-titulos_prohibidos = ["instagram", "tiktok", "netflix", "twitch", "reddit", "whatsapp",
+forbidden_apps = ["steam", "discord", "spotify", "telegram", "whatsapp", "heroic", "lutris"]
+forbidden_titles = ["instagram", "tiktok", "netflix", "twitch", "reddit", "whatsapp",
                       "facebook", " / x", "twitter", "disney+", "prime video", "9gag"]
 # Neither allowed nor forbidden: Claude decides with context (e.g. a YouTube video about the lesson topic)
 # Music tabs: they do not trigger reviews when the song changes (Claude still sees them)
-titulos_musica = ["nightcore", "lyrics", "playlist", " mix", "amv", "ost", "lofi", "lo-fi"]
-titulos_sospechosos = ["youtube", "wikipedia", "mercadolibre", "chatgpt", "gemini"]
+music_titles = ["nightcore", "lyrics", "playlist", " mix", "amv", "ost", "lofi", "lo-fi"]
+suspicious_titles = ["youtube", "wikipedia", "mercadolibre", "chatgpt", "gemini"]
 # They are never closed or killed (popup only). The browser is never killed either: only Ctrl+W.
-nunca_matar = ["foot", "kitty", "code", "jetbrains", "obsidian", "zathura", "evince", "okular", "superproductivity"]
+never_kill = ["foot", "kitty", "code", "jetbrains", "obsidian", "zathura", "evince", "okular", "superproductivity"]
 
 # ---------------------------------------------------------------------------
-[modelos]
-rutina = "haiku"
-escalamiento = "sonnet"
-sintesis = "sonnet"
-evaluacion = "sonnet"
-timeout_segundos = 90
+[models]
+routine = "haiku"
+escalation = "sonnet"
+synthesis = "sonnet"
+quiz = "sonnet"
+timeout_seconds = 90
 # Effort (low, medium, high, xhigh, max). "" = the model default (on Sonnet it is equivalent to high).
 # Measured 2026-11-30: on Haiku it hardly changes anything (always ~1.2-1.4k output tokens).
 # On Sonnet: low ~390, medium ~520, high ~580 output tokens per review.
-effort_rutina = ""
-effort_escalamiento = "medium"    # has the last word on punishments: do not go below medium
-effort_sintesis = "low"
-effort_evaluacion = "high"
-auditoria = "sonnet"              # audit at the end (if the "Opus" switch in the app is off)
-auditoria_opus = "opus"
-evaluacion_periodica = "opus"     # its own judgment every 3 days (text only)
-effort_evaluacion_periodica = "high"
-effort_auditoria = "medium"
+effort_routine = ""
+effort_escalation = "medium"    # has the last word on punishments: do not go below medium
+effort_synthesis = "low"
+effort_quiz = "high"
+audit = "sonnet"              # audit at the end (if the "Opus" switch in the app is off)
+audit_opus = "opus"
+periodic_evaluation = "opus"     # its own judgment every 3 days (text only)
+effort_periodic_evaluation = "high"
+effort_audit = "medium"
 
-[intervalos]
+[intervals]
 # Periodic SECURITY review: with the triggers active, most reviews are
 # fired by a real change. This one catches what changes nothing (a still phone).
-revision_min = 420                # random range (s). With the local detector covering phone and absence,
-revision_max = 720                # the security review can be every 7-12 min
-revision_tope = 900               # maximum the range can grow to if I keep being focused
-racha_para_ampliar = 3            # consecutive "focused" reviews to widen the range
-ampliar_segundos = 30
-modo_alerta_minutos = 10          # after a distraction, reduced range during this time
-alerta_min = 30
-alerta_max = 60
-sintesis_minutos = 15
-captura_diapositivas_minutos = 3
-adelanto_sospecha = 10            # if level 0 suspects something, review within this many seconds
+review_min = 420                # random range (s). With the local detector covering phone and absence,
+review_max = 720                # the security review can be every 7-12 min
+review_cap = 900               # maximum the range can grow to if I keep being focused
+streak_to_widen = 3            # consecutive "focused" reviews to widen the range
+widen_seconds = 30
+alert_mode_minutes = 10          # after a distraction, reduced range during this time
+alert_min = 30
+alert_max = 60
+synthesis_minutes = 15
+slide_capture_minutes = 3
+suspicion_advance = 10            # if level 0 suspects something, review within this many seconds
 
 # Triggers: level 0 (free) brings Claude's review forward when something happens.
-[disparadores]
-activos = true
-espera_segundos = 5               # reviews N s after the change (so the page finishes loading)
-min_entre_segundos = 40           # minimum between two triggered reviews
-ventana_nueva = true              # new window or tab that is NOT in the whitelist
-camara_umbral = 0.45              # camera change vs the last review (0 = same; ~0.1-0.3 = moving a little)
+[triggers]
+enabled = true
+wait_seconds = 5               # reviews N s after the change (so the page finishes loading)
+min_between_seconds = 40           # minimum between two triggered reviews
+new_window = true              # new window or tab that is NOT in the whitelist
+camera_threshold = 0.45              # camera change vs the last review (0 = same; ~0.1-0.3 = moving a little)
 
 # Trust: every miss lowers it, every "focused" raises it. The review interval goes from
-# alerta_min/max (trust 0) to revision_min/max (trust 1).
+# alert_min/max (trust 0) to review_min/max (trust 1).
 # Local object detector (YOLOX-S on the CPU, ~80 ms per photo): phone and person.
 # It only triggers Claude reviews; it never punishes by itself.
 [detector]
-activo = true
-umbral_minimo = 0.15              # weak detections too, for the learned filter
-umbral_celular = 0.30             # minimum score for "there is a phone"
-umbral_prob = 0.6                 # learned filter: minimum probability of "phone in use"
-muestras_celular = 2              # consecutive samples (every ~10 s) with a phone to trigger
-segundos_ausente = 45             # no person for this long -> trigger
-ignorar_minutos = 5               # if Claude says the phone is fine (e.g. lying on the desk), ignore it for this long
+enabled = true
+min_threshold = 0.15              # weak detections too, for the learned filter
+phone_threshold = 0.30             # minimum score for "there is a phone"
+prob_threshold = 0.6                 # learned filter: minimum probability of "phone in use"
+phone_samples = 2              # consecutive samples (every ~10 s) with a phone to trigger
+absent_seconds = 45             # no person for this long -> trigger
+ignore_minutes = 5               # if Claude says the phone is fine (e.g. lying on the desk), ignore it for this long
 
-[confianza]
-baja_falta = 0.5                  # how much it drops per distraction (cheat = drops everything)
-recupera = 0.25                   # how much it rises per "focused" review
-gracia_segundos = 40              # after a punishment: time to close it without a new review or punishment
+[trust]
+drop_per_miss = 0.5                  # how much it drops per distraction (cheat = drops everything)
+recovery = 0.25                   # how much it rises per "focused" review
+grace_seconds = 40              # after a punishment: time to close it without a new review or punishment
 
-[umbrales]
-confianza_minima = 0.7            # below this, escalate to Sonnet
-hash_distancia = 6                # dHash: distance <= this = "screen unchanged"
+[thresholds]
+min_confidence = 0.7            # below this, escalate to Sonnet
+hash_distance = 6                # dHash: distance <= this = "screen unchanged"
 
-[camara]
-habilitada = true
-dispositivo = "/dev/video0"
-ancho = 640
-alto = 360
-ancho_claude = 480                # the photo Claude sees (640 = more detail, 320 = fewer tokens)
-brillo_tapada = 12
-contraste_tapada = 5
-diff_congelada = 0.4
-muestreo_segundos = 3             # how often level 0 looks at the camera (pixels + local detector)
-muestreo_segundos_clase = 10      # in virtual classes (the camera opens and closes through Meet)
-mantener_abierta_estudio = true   # in study sessions the camera stays open (in classes it opens and closes through Meet)
-segundos_tapada = 15              # covered for a sustained time -> cheat
-muestras_congelada = 5            # consecutive almost identical samples -> cheat
+[camera]
+enabled = true
+device = "/dev/video0"
+width = 640
+height = 360
+claude_width = 480                # the photo Claude sees (640 = more detail, 320 = fewer tokens)
+covered_brightness = 12
+covered_contrast = 5
+frozen_diff = 0.4
+sample_seconds = 3             # how often level 0 looks at the camera (pixels + local detector)
+sample_seconds_lesson = 10      # in virtual classes (the camera opens and closes through Meet)
+keep_open_study = true   # in study sessions the camera stays open (in classes it opens and closes through Meet)
+covered_seconds = 15              # covered for a sustained time -> cheat
+frozen_samples = 5            # consecutive almost identical samples -> cheat
 
-[musica]
-tolerancia = 1                    # times it can see you choosing music without a warning
-olvido_minutos = 15               # without changing music for this long, the counter goes back to 0
+[music]
+tolerance = 1                    # times it can see you choosing music without a warning
+forget_minutes = 15               # without changing music for this long, the counter goes back to 0
 
-[castigos]
-reset_minutos = 15                # every X min focused, the counter goes down 1
-sonido = "/usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga"
+[punishments]
+reset_minutes = 15                # every X min focused, the counter goes down 1
+sound = "/usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga"
 
 # ---------------------------------------------------------------------------
 # Personal data that Claude uses for the deterrent messages.
@@ -138,41 +138,41 @@ sonido = "/usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga"
 # ---------------------------------------------------------------------------
 [personal]
 # Generic example: put your real data in config.local.toml (not uploaded to git)
-quien = "estudiante universitario"
-objetivos = ["aprobar las materias del cuatrimestre", "llegar a los finales con tiempo para estudiar"]
-proximas_fechas = []              # e.g.: ["parcial de Materia X: 2027-04-15"]
-debilidades = ["YouTube", "el celular"]
+who = "estudiante universitario"
+goals = ["aprobar las materias del cuatrimestre", "llegar a los finales con tiempo para estudiar"]
+next_dates = []              # e.g.: ["parcial de Materia X: 2027-04-15"]
+weaknesses = ["YouTube", "el celular"]
 
 # ---------------------------------------------------------------------------
 # Super Productivity (plugin "Vigilante bridge", see superproductivity-plugin/)
-# A focus session in SP starts the watcher with your task as "materia" (subject).
+# A focus session in SP starts the watcher with your task as "subject".
 # ---------------------------------------------------------------------------
 # It starts watching if: (a) you start focus mode with any task, or
 # (b) you press play on a task with one of these tags (or these projects).
 [superproductivity]
-activo = true
-etiquetas_estudio = ["estudio"]
-proyectos_estudio = []            # e.g.: ["Materia X"]
-solo_etiquetas = []               # filter also for focus mode. Empty = any task
-solo_proyectos = []
-descanso_minutos = 5              # if SP does not report the break length
-pausa_minutos = 10                # pause (focus paused or play stopped) allowed before demanding you come back
-recordar_cada_minutos = 2         # "come back" popup every N min once past the limit
-max_pausa_minutos = 30            # a pause or break longer than this = abandoned the session
-evaluacion = true                 # mini quiz when the study session ends
-preguntas = 3
+enabled = true
+study_tags = ["estudio"]
+study_projects = []            # e.g.: ["Materia X"]
+only_tags = []               # filter also for focus mode. Empty = any task
+only_projects = []
+break_minutes = 5              # if SP does not report the break length
+pause_minutes = 10                # pause (focus paused or play stopped) allowed before demanding you come back
+remind_every_minutes = 2         # "come back" popup every N min once past the limit
+max_pause_minutes = 30            # a pause or break longer than this = abandoned the session
+quiz = true                 # mini quiz when the study session ends
+questions = 3
 
 # Study plan: when a study session starts, it asks how long you will study.
 [plan]
-pomodoro_minutos = 25
-descanso_minutos = 5
-descanso_largo_minutos = 15       # every 4 pomodoros
+pomodoro_minutes = 25
+break_minutes = 5
+long_break_minutes = 15       # every 4 pomodoros
 
-[reportes]
-nombre = "Estudiante"
+[reports]
+name = "Estudiante"
 
 [telegram]
-activo = false
+enabled = false
 token = ""
 chat_ids = []
 
@@ -181,52 +181,52 @@ chat_ids = []
 # If you are behind the pace and not in a session, it bothers you with popups.
 # What is missing at the deadline carries over as debt (+interest) to the next day.
 # ---------------------------------------------------------------------------
-[plan_diario]
-activo = true
-desde = "2026-12-01"              # the plan starts demanding from this date
-hora_inicio = "10:00"
-hora_limite = "22:00"
-tolerancia_ritmo = 0.8            # considered "behind" if you have done less than 80% of what is expected at this hour
-recordar_cada_min = 30            # how often it bothers you (shortens as the deadline approaches)
-recordar_minimo_min = 10
-interes = 0.25                    # what is missing carries over to tomorrow +25%
-deuda_en_sp = true                # the debt shows up as a "Deuda de estudio: N min" task in Super Productivity
-objetivo_desde_sp = true          # true = the day's target is the sum of the estimates of your study tasks in Today
-deuda_maxima_min = 120
+[daily_plan]
+enabled = true
+since = "2026-12-01"              # the plan starts demanding from this date
+start_time = "10:00"
+deadline_time = "22:00"
+pace_tolerance = 0.8            # considered "behind" if you have done less than 80% of what is expected at this hour
+remind_every_min = 30            # how often it bothers you (shortens as the deadline approaches)
+remind_minimum_min = 10
+interest = 0.25                    # what is missing carries over to tomorrow +25%
+debt_in_sp = true                # the debt shows up as a "Deuda de estudio: N min" task in Super Productivity
+target_from_sp = true          # true = the day's target is the sum of the estimates of your study tasks in Today
+max_debt_min = 120
 
-[plan_diario.objetivo_min]
-lunes = 120
-martes = 120
-miercoles = 120
-jueves = 120
-viernes = 120
-sabado = 60
-domingo = 0
+[daily_plan.target_min]
+monday = 120
+tuesday = 120
+wednesday = 120
+thursday = 120
+friday = 120
+saturday = 60
+sunday = 0
 
 # ---------------------------------------------------------------------------
 # Periodic evaluation: every N days, at night, Claude evaluates with its own judgment (it trusts neither this
 # config nor SP: it looks at the verified study and at what you changed) and sets a FLOOR of daily minutes.
 # The plan demands at least that floor on working days. Lowering targets here does not lower it.
 # ---------------------------------------------------------------------------
-[evaluacion_periodica]
-activa = true
-cada_dias = 3
-hora = "21:00"
+[periodic_evaluation]
+enabled = true
+every_days = 3
+time = "21:00"
 
 # ---------------------------------------------------------------------------
 # Activity log: record of the whole day's activity (local, no camera or Claude).
 # Compared against the active window: app class and title (in Chrome, the tab's).
 # ---------------------------------------------------------------------------
-[bitacora]
-ausente_s = 300                   # no keyboard or mouse for this long = away (except fullscreen video)
-muerto_ventana_s = 180            # dead time: within 3 min...
-muerto_cambios = 6                # ...6 or more window changes without studying
-clasificar_cada_horas = 4         # how often Haiku reviews unknown windows with 10+ min in the day (text only)
-clasificar_minimo_min = 10
-estudio_apps = ["code", "jetbrains", "obsidian", "zathura", "okular", "evince", "superproductivity",
+[activity_log]
+absent_s = 300                   # no keyboard or mouse for this long = away (except fullscreen video)
+dead_window_s = 180            # dead time: within 3 min...
+dead_changes = 6                # ...6 or more window changes without studying
+classify_every_hours = 4         # how often Haiku reviews unknown windows with 10+ min in the day (text only)
+classify_min_min = 10
+study_apps = ["code", "jetbrains", "obsidian", "zathura", "okular", "evince", "superproductivity",
                 "octave", "pipe", "foot", "kitty", "vigilante"]
-estudio_titulos = ["meet", "aula virtual", "campus virtual", "moodle", "google docs", "google drive", ".pdf",
+study_titles = ["meet", "aula virtual", "campus virtual", "moodle", "google docs", "google drive", ".pdf",
                    "stack overflow", "github", "claude"]
-ocio_titulos = ["youtube", "instagram", "tiktok", "twitch", "reddit", "netflix", " / x", "twitter",
+leisure_titles = ["youtube", "instagram", "tiktok", "twitch", "reddit", "netflix", " / x", "twitter",
                 "facebook", "whatsapp", "9gag", "mercadolibre", "steam", "discord"]
-ocio_apps = ["steam", "discord", "heroic", "lutris", "anime-game", "an-anime"]
+leisure_apps = ["steam", "discord", "heroic", "lutris", "anime-game", "an-anime"]

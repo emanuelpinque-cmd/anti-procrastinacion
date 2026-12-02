@@ -5,6 +5,8 @@ import json
 import logging
 import os
 
+from . import compat
+
 
 def setup_logging(folder):
     os.makedirs(folder, exist_ok=True)
@@ -25,29 +27,25 @@ class Session:
 
     def __init__(self, base_folder, lesson):
         now = datetime.datetime.now()
-        name = now.strftime("%Y-%m-%d_%H%M") + "_" + lesson["materia"].replace(" ", "-")
+        name = now.strftime("%Y-%m-%d_%H%M") + "_" + lesson["subject"].replace(" ", "-")
         self.folder = os.path.join(base_folder, name)
         self.tmp = os.path.join(self.folder, "tmp")            # deleted images (camera)
-        self.slides = os.path.join(self.folder, "diapositivas")
+        self.slides = os.path.join(self.folder, "slides")
         os.makedirs(self.tmp, exist_ok=True)
         os.makedirs(self.slides, exist_ok=True)
         self.lesson = lesson
         self.start = now
-        self.events_path = os.path.join(self.folder, "eventos.jsonl")
+        self.events_path = os.path.join(self.folder, "events.jsonl")
 
     def add_event(self, kind, **data):
-        """Append one event. kind: local, revision, escalamiento, accion, trampa, sistema...
-        The kwargs passed by callers are persisted JSON keys (they stay in Spanish)."""
-        e = {"hora": datetime.datetime.now().strftime("%H:%M:%S"), "tipo": kind}
+        """Append one event. kind: local, review, escalation, action, cheat, system...
+        The kwargs passed by callers are persisted JSON keys (English)."""
+        e = {"time": datetime.datetime.now().strftime("%H:%M:%S"), "type": kind}
         e.update(data)
         with open(self.events_path, "a") as f:
             f.write(json.dumps(e, ensure_ascii=False) + "\n")
         return e
 
     def read_events(self):
-        events = []
-        if os.path.exists(self.events_path):
-            with open(self.events_path) as f:
-                for line in f:
-                    events.append(json.loads(line))
-        return events
+        """Events of the session (English keys). Old sessions have eventos.jsonl: read through compat."""
+        return compat.read_jsonl_lines(self.events_path)

@@ -28,10 +28,10 @@ captures. Answer only with the requested JSON.""")
 TOPIC_SCHEMA = {
     "type": "object",
     "properties": {
-        "tema": {"type": "string"},
-        "puntos_clave": {"type": "array", "items": {"type": "string"}},
+        "topic": {"type": "string"},
+        "key_points": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["tema", "puntos_clave"],
+    "required": ["topic", "key_points"],
 }
 
 QUIZ_PROMPT = tr("""Sos el profesor que toma una mini evaluación al final de una clase virtual \
@@ -46,47 +46,47 @@ Answer only with the requested JSON.""")
 QUIZ_SCHEMA = {
     "type": "object",
     "properties": {
-        "preguntas": {
+        "questions": {
             "type": "array",
             "items": {
                 "type": "object",
                 "properties": {
-                    "tipo": {"type": "string", "enum": ["multiple", "desarrollo"]},
-                    "enunciado": {"type": "string"},
-                    "opciones": {"type": "array", "items": {"type": "string"}},
-                    "correcta": {"type": "integer"},
-                    "respuesta_esperada": {"type": "string"},
-                    "momento_distraido": {"type": "boolean"},
-                    "subtema": {"type": "string"},
+                    "type": {"type": "string", "enum": ["multiple", "open"]},
+                    "statement": {"type": "string"},
+                    "options": {"type": "array", "items": {"type": "string"}},
+                    "correct": {"type": "integer"},
+                    "expected_answer": {"type": "string"},
+                    "distracted_moment": {"type": "boolean"},
+                    "subtopic": {"type": "string"},
                 },
-                "required": ["tipo", "enunciado", "opciones", "correcta", "respuesta_esperada",
-                             "momento_distraido", "subtema"],
+                "required": ["type", "statement", "options", "correct", "expected_answer",
+                             "distracted_moment", "subtopic"],
             },
         },
     },
-    "required": ["preguntas"],
+    "required": ["questions"],
 }
 
 GRADING_SCHEMA = {
     "type": "object",
     "properties": {
-        "resultados": {
+        "results": {
             "type": "array",
             "items": {
                 "type": "object",
                 "properties": {
-                    "puntaje": {"type": "number", "minimum": 0, "maximum": 1},
-                    "explicacion": {"type": "string"},
+                    "score": {"type": "number", "minimum": 0, "maximum": 1},
+                    "explanation": {"type": "string"},
                 },
-                "required": ["puntaje", "explicacion"],
+                "required": ["score", "explanation"],
             },
         },
-        "nota": {"type": "number", "minimum": 1, "maximum": 10},
-        "comentario_nota": {"type": "string"},
-        "comentario_patrones": {"type": "string"},
-        "distracciones_tipicas": {"type": "string"},
+        "grade": {"type": "number", "minimum": 1, "maximum": 10},
+        "grade_comment": {"type": "string"},
+        "patterns_comment": {"type": "string"},
+        "typical_distractions": {"type": "string"},
     },
-    "required": ["resultados", "nota", "comentario_nota", "comentario_patrones", "distracciones_tipicas"],
+    "required": ["results", "grade", "grade_comment", "patterns_comment", "typical_distractions"],
 }
 
 
@@ -112,30 +112,30 @@ def pick_evenly(paths, maximum):
 
 def update_topic(cfg, lesson, topic, points, captures):
     """Returns (dict_or_None, info)."""
-    m = cfg["modelos"]
-    text = tr("Materia: %s. %s\n", "Subject: %s. %s\n") % (lesson["materia"], lesson.get("descripcion", ""))
+    m = cfg["models"]
+    text = tr("Materia: %s. %s\n", "Subject: %s. %s\n") % (lesson["subject"], lesson.get("description", ""))
     if topic:
         text = text + tr("Resumen hasta ahora: %s\nPuntos clave hasta ahora: %s\n",
                          "Summary so far: %s\nKey points so far: %s\n") % (topic, "; ".join(points))
-    text = text + tr("Actualizá el resumen con las capturas nuevas. 'tema': máximo 80 palabras. "
-                     "'puntos_clave': lista acumulada de conceptos concretos vistos (máximo 12).",
-                     "Update the summary with the new captures. 'tema': at most 80 words. "
-                     "'puntos_clave': cumulative list of concrete concepts seen (at most 12).")
+    text = text + tr("Actualizá el resumen con las capturas nuevas. 'topic': máximo 80 palabras. "
+                     "'key_points': lista acumulada de conceptos concretos vistos (máximo 12).",
+                     "Update the summary with the new captures. 'topic': at most 80 words. "
+                     "'key_points': cumulative list of concrete concepts seen (at most 12).")
     imgs = []
     for r in captures:
         imgs.append((_label(r), r))
-    res, info = claude_cli.ask(m["sintesis"], TOPIC_PROMPT, text, imgs, TOPIC_SCHEMA,
-                               m.get("timeout_segundos", 90) * 2, m.get("effort_sintesis", ""))
-    info["nivel"] = 3
+    res, info = claude_cli.ask(m["synthesis"], TOPIC_PROMPT, text, imgs, TOPIC_SCHEMA,
+                               m.get("timeout_seconds", 90) * 2, m.get("effort_synthesis", ""))
+    info["level"] = 3
     return res, info
 
 
 def generate_quiz(cfg, lesson, topic, points, captures, distractions, transcript, n_questions,
                   subtopics=None):
     """distractions: list of 'HH:MM what' strings. Returns (dict_or_None, info)."""
-    m = cfg["modelos"]
-    model = lesson.get("modelo_evaluacion", m["evaluacion"])
-    text = tr("Materia: %s. %s\n", "Subject: %s. %s\n") % (lesson["materia"], lesson.get("descripcion", ""))
+    m = cfg["models"]
+    model = lesson.get("quiz_model", m["quiz"])
+    text = tr("Materia: %s. %s\n", "Subject: %s. %s\n") % (lesson["subject"], lesson.get("description", ""))
     text = text + tr("Resumen de la clase: %s\nPuntos clave: %s\n", "Class summary: %s\nKey points: %s\n") % (
         topic or tr("(sin resumen)", "(no summary)"), "; ".join(points))
     if transcript:
@@ -144,48 +144,55 @@ def generate_quiz(cfg, lesson, topic, points, captures, distractions, transcript
         text = text + tr("Momentos en que estuvo distraído: %s\n",
                          "Moments when he was distracted: %s\n") % "; ".join(distractions)
     text = text + tr(
-        "Generá %d preguntas: mezclá opción múltiple (4 opciones, 'correcta' = índice desde 0) y "
-        "desarrollo corto ('opciones' vacía, 'correcta' = -1, 'respuesta_esperada' = la respuesta "
+        "Generá %d preguntas: mezclá opción múltiple (4 opciones, 'correct' = índice desde 0) y "
+        "desarrollo corto ('options' vacía, 'correct' = -1, 'expected_answer' = la respuesta "
         "modelo). Poné más preguntas sobre lo que se vio en los momentos en que estuvo distraído "
-        "(marcalas con momento_distraido=true). Las capturas tienen la hora en la etiqueta. "
-        "'subtema': a qué parte del tema corresponde cada pregunta.",
-        "Generate %d questions: mix multiple choice (4 options, 'correcta' = index from 0) and "
-        "short development ('opciones' empty, 'correcta' = -1, 'respuesta_esperada' = the model "
+        "(marcalas con distracted_moment=true). Las capturas tienen la hora en la etiqueta. "
+        "'subtopic': a qué parte del tema corresponde cada pregunta.",
+        "Generate %d questions: mix multiple choice (4 options, 'correct' = index from 0) and "
+        "short development ('options' empty, 'correct' = -1, 'expected_answer' = the model "
         "answer). Put more questions on what was shown during the moments when he was distracted "
-        "(mark them with momento_distraido=true). The captures have the time in the label. "
-        "'subtema': which part of the topic each question corresponds to.") % n_questions
+        "(mark them with distracted_moment=true). The captures have the time in the label. "
+        "'subtopic': which part of the topic each question corresponds to.") % n_questions
     if subtopics:
-        text = text + tr(" Usá como 'subtema' uno de estos (las subtareas de lo que estudió): %s. "
+        text = text + tr(" Usá como 'subtopic' uno de estos (las subtareas de lo que estudió): %s. "
                          "Repartí las preguntas entre los subtemas que realmente estudió.",
-                         " Use one of these as 'subtema' (the subtasks of what he studied): %s. "
+                         " Use one of these as 'subtopic' (the subtasks of what he studied): %s. "
                          "Spread the questions among the subtopics he actually studied.") % "; ".join(subtopics)
     imgs = []
     for r in captures:
         imgs.append((_label(r), r))
     res, info = claude_cli.ask(model, QUIZ_PROMPT, text, imgs, QUIZ_SCHEMA,
-                               m.get("timeout_segundos", 90) * 3, m.get("effort_evaluacion", ""))
-    info["nivel"] = 3
+                               m.get("timeout_seconds", 90) * 3, m.get("effort_quiz", ""))
+    info["level"] = 3
     return res, info
+
+
+def kind_text(kind):
+    """Display text of a persisted question kind ("multiple" / "open")."""
+    if kind == "open":
+        return tr("desarrollo", "open")
+    return kind
 
 
 def grade(cfg, lesson, questions, answers, distraction_summary, previous_typical):
     """answers: list of strings (for multiple choice, the chosen option text or '')."""
-    m = cfg["modelos"]
-    model = lesson.get("modelo_evaluacion", m["evaluacion"])
-    lines = [tr("Materia: %s.", "Subject: %s.") % lesson["materia"],
+    m = cfg["models"]
+    model = lesson.get("quiz_model", m["quiz"])
+    lines = [tr("Materia: %s.", "Subject: %s.") % lesson["subject"],
              tr("Corregí la evaluación:", "Grade the quiz:")]
     i = 0
     while i < len(questions):
         p = questions[i]
-        lines.append(tr("\nPregunta %d (%s): %s", "\nQuestion %d (%s): %s") % (i + 1, p["tipo"], p["enunciado"]))
-        if p["tipo"] == "multiple":
+        lines.append(tr("\nPregunta %d (%s): %s", "\nQuestion %d (%s): %s") % (i + 1, kind_text(p["type"]), p["statement"]))
+        if p["type"] == "multiple":
             correct = ""
-            if 0 <= p["correcta"] < len(p["opciones"]):
-                correct = p["opciones"][p["correcta"]]
-            lines.append(tr("Opciones: %s", "Options: %s") % " | ".join(p["opciones"]))
+            if 0 <= p["correct"] < len(p["options"]):
+                correct = p["options"][p["correct"]]
+            lines.append(tr("Opciones: %s", "Options: %s") % " | ".join(p["options"]))
             lines.append(tr("Correcta: %s", "Correct: %s") % correct)
         else:
-            lines.append(tr("Respuesta esperada: %s", "Expected answer: %s") % p["respuesta_esperada"])
+            lines.append(tr("Respuesta esperada: %s", "Expected answer: %s") % p["expected_answer"])
         r = ""
         if i < len(answers):
             r = answers[i]
@@ -193,42 +200,42 @@ def grade(cfg, lesson, questions, answers, distraction_summary, previous_typical
             r if r else tr("(sin responder)", "(unanswered)")))
         i = i + 1
     lines.append(tr("\nPara cada pregunta, en orden: puntaje 0-1 y una explicación breve (si está mal, "
-                    "explicá el error y cuál es la respuesta correcta). 'nota': 1 a 10. "
-                    "'comentario_nota': 1-2 oraciones.",
+                    "explicá el error y cuál es la respuesta correcta). 'grade': 1 a 10. "
+                    "'grade_comment': 1-2 oraciones.",
                     "\nFor each question, in order: score 0-1 and a short explanation (if it is wrong, "
-                    "explain the mistake and what the correct answer is). 'nota': 1 to 10. "
-                    "'comentario_nota': 1-2 sentences."))
+                    "explain the mistake and what the correct answer is). 'grade': 1 to 10. "
+                    "'grade_comment': 1-2 sentences."))
     lines.append(tr("Además, con su comportamiento en esta clase: %s",
                     "Also, with his behavior in this class: %s") % distraction_summary)
     if previous_typical:
         lines.append(tr("Distracciones típicas de clases anteriores: %s",
                         "Typical distractions from previous classes: %s") % previous_typical)
-    lines.append(tr("'comentario_patrones': qué patrones de distracción ves y cómo mejorar (directo, "
-                    "máximo 4 oraciones). 'distracciones_tipicas': resumen actualizado y corto (máximo "
+    lines.append(tr("'patterns_comment': qué patrones de distracción ves y cómo mejorar (directo, "
+                    "máximo 4 oraciones). 'typical_distractions': resumen actualizado y corto (máximo "
                     "40 palabras) de sus distracciones típicas, para usar en las próximas clases.",
-                    "'comentario_patrones': which distraction patterns you see and how to improve (direct, "
-                    "at most 4 sentences). 'distracciones_tipicas': updated, short summary (at most "
+                    "'patterns_comment': which distraction patterns you see and how to improve (direct, "
+                    "at most 4 sentences). 'typical_distractions': updated, short summary (at most "
                     "40 words) of his typical distractions, to use in the next classes."))
     res, info = claude_cli.ask(model, QUIZ_PROMPT, "\n".join(lines), [], GRADING_SCHEMA,
-                               m.get("timeout_segundos", 90) * 2, m.get("effort_evaluacion", ""))
-    info["nivel"] = 3
+                               m.get("timeout_seconds", 90) * 2, m.get("effort_quiz", ""))
+    info["level"] = 3
     return res, info
 
 
 SPLIT_SCHEMA = {
     "type": "object",
     "properties": {
-        "reparto": {
+        "allocation": {
             "type": "array",
             "items": {
                 "type": "object",
-                "properties": {"subtarea": {"type": "string"}, "minutos": {"type": "number", "minimum": 0}},
-                "required": ["subtarea", "minutos"],
+                "properties": {"subtask": {"type": "string"}, "minutes": {"type": "number", "minimum": 0}},
+                "required": ["subtask", "minutes"],
             },
         },
-        "explicacion": {"type": "string"},
+        "explanation": {"type": "string"},
     },
-    "required": ["reparto", "explicacion"],
+    "required": ["allocation", "explanation"],
 }
 
 
@@ -237,24 +244,24 @@ def split_time(cfg, parent_task, subtasks, minutes, timeline, topic):
 
     timeline: list of "HH:MM what the screen showed". Returns (dict_or_None, info).
     """
-    m = cfg["modelos"]
+    m = cfg["models"]
     text = tr("Estudió %d minutos la tarea %r (registrados en su subtarea 'General').\n"
               "Subtareas: %s\n"
               "Resumen de lo que estudió: %s\n"
               "Lo que se veía en la pantalla en cada revisión:\n%s\n\n"
               "Repartí los minutos entre las subtareas según lo que realmente estudió en cada momento. "
               "Lo que no encaje en ninguna dejalo sin asignar (queda en 'General'). La suma no puede pasar "
-              "de %d. Usá los nombres de subtarea exactos. 'explicacion': una oración.",
+              "de %d. Usá los nombres de subtarea exactos. 'explanation': una oración.",
               "He studied %d minutes on the task %r (logged in its 'General' subtask).\n"
               "Subtasks: %s\n"
               "Summary of what he studied: %s\n"
               "What the screen showed at each review:\n%s\n\n"
               "Split the minutes among the subtasks according to what he actually studied at each moment. "
               "Leave whatever does not fit any of them unassigned (it stays in 'General'). The sum cannot exceed "
-              "%d. Use the exact subtask names. 'explicacion': one sentence.") % (
+              "%d. Use the exact subtask names. 'explanation': one sentence.") % (
                  minutes, parent_task, "; ".join(subtasks), topic or tr("(sin resumen)", "(no summary)"),
                  "\n".join(timeline) or tr("(sin revisiones)", "(no reviews)"), minutes)
-    res, info = claude_cli.ask(m["sintesis"], TOPIC_PROMPT, text, [], SPLIT_SCHEMA,
-                               m.get("timeout_segundos", 90), m.get("effort_sintesis", ""))
-    info["nivel"] = 3
+    res, info = claude_cli.ask(m["synthesis"], TOPIC_PROMPT, text, [], SPLIT_SCHEMA,
+                               m.get("timeout_seconds", 90), m.get("effort_synthesis", ""))
+    info["level"] = 3
     return res, info

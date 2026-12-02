@@ -35,7 +35,7 @@ def ask(model, system, text, images, schema, timeout=90, effort=""):
     """Run one claude -p call.
 
     images: list of (label, path). Each image is preceded by a text label.
-    Returns (dict_or_None, info). info has modelo, segundos, tokens, error (persisted keys).
+    Returns (dict_or_None, info). info has model, seconds, tokens, error (persisted keys).
     """
     os.makedirs(_CWD, exist_ok=True)
     content = []
@@ -60,19 +60,19 @@ def ask(model, system, text, images, schema, timeout=90, effort=""):
     ]
     if effort:
         cmd = cmd + ["--effort", effort]
-    info = {"modelo": model, "segundos": 0.0, "tokens_in": 0, "tokens_out": 0, "error": None}
+    info = {"model": model, "seconds": 0.0, "tokens_in": 0, "tokens_out": 0, "error": None}
     t0 = time.time()
     try:
         r = subprocess.run(cmd, input=json.dumps(message) + "\n", capture_output=True,
                            text=True, timeout=timeout, cwd=_CWD)
     except subprocess.TimeoutExpired:
         info["error"] = "timeout"
-        info["segundos"] = round(time.time() - t0, 1)
+        info["seconds"] = round(time.time() - t0, 1)
         return None, info
     except OSError as e:
         info["error"] = tr("no se pudo ejecutar claude: ", "could not run claude: ") + str(e)
         return None, info
-    info["segundos"] = round(time.time() - t0, 1)
+    info["seconds"] = round(time.time() - t0, 1)
 
     # The last line with type "result" has the answer
     final = None

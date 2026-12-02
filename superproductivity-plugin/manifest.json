@@ -1,7 +1,7 @@
 {
   "id": "vigilante-bridge",
   "name": "Vigilante bridge",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "manifestVersion": 1,
   "minSupVersion": "19.1.0",
   "description": "Tells the local anti-procrastination watcher which task you are working on and whether you are in a focus session. Writes ~/.local/state/vigilante/superproductivity.json. It also lets Claude organize tasks (local command channel). Nothing is sent to the internet.",

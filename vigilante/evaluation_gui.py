@@ -16,6 +16,7 @@ import tkinter as tk
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from popup import fit_window  # noqa: E402
+from vigilante import compat  # noqa: E402  (stdlib only)
 from vigilante.i18n import tr  # noqa: E402
 
 BG = "#14161a"
@@ -37,7 +38,7 @@ def make_window(title):
 
 def show_questions(input_path, output_path):
     with open(input_path) as f:
-        questions = json.load(f)
+        questions = compat.upgrade(json.load(f))    # English keys (old Spanish ones are upgraded)
     answers = []
     i = 0
     while i < len(questions):
@@ -64,15 +65,15 @@ def show_questions(input_path, output_path):
     def show():
         q = questions[state["i"]]
         header.config(text=tr("Pregunta %d de %d", "Question %d of %d") % (state["i"] + 1, len(questions)))
-        statement.config(text=q["enunciado"])
+        statement.config(text=q["statement"])
         for w in frame.winfo_children():
             w.pack_forget()
         choice.set(-1)
         box.delete("1.0", "end")
-        if q["tipo"] == "multiple":
+        if q["type"] == "multiple":
             j = 0
-            while j < len(q["opciones"]):
-                tk.Radiobutton(frame, text=q["opciones"][j], variable=choice, value=j, bg=BG,
+            while j < len(q["options"]):
+                tk.Radiobutton(frame, text=q["options"][j], variable=choice, value=j, bg=BG,
                                fg=TEXT, selectcolor="#22252b", activebackground=BG,
                                font=("Sans", -22), wraplength=950, justify="left",
                                anchor="w").pack(fill="x", pady=6)
@@ -87,10 +88,10 @@ def show_questions(input_path, output_path):
 
     def save_and_continue():
         q = questions[state["i"]]
-        if q["tipo"] == "multiple":
+        if q["type"] == "multiple":
             k = choice.get()
-            if 0 <= k < len(q["opciones"]):
-                answers[state["i"]] = q["opciones"][k]
+            if 0 <= k < len(q["options"]):
+                answers[state["i"]] = q["options"][k]
         else:
             answers[state["i"]] = box.get("1.0", "end").strip()
         state["i"] = state["i"] + 1
@@ -108,23 +109,23 @@ def show_questions(input_path, output_path):
 
 def show_result(input_path):
     with open(input_path) as f:
-        d = json.load(f)
+        d = compat.upgrade(json.load(f))
     root = make_window(tr("Resultado de la evaluación", "Quiz result"))
-    tk.Label(root, text=tr("Nota: %s / 10", "Grade: %s / 10") % d["nota"], bg=BG, fg=ACCENT,
+    tk.Label(root, text=tr("Nota: %s / 10", "Grade: %s / 10") % d["grade"], bg=BG, fg=ACCENT,
              font=("Sans", -44, "bold")).pack(pady=(25, 5))
-    tk.Label(root, text=d.get("comentario_nota", ""), bg=BG, fg=TEXT, font=("Sans", -22),
+    tk.Label(root, text=d.get("grade_comment", ""), bg=BG, fg=TEXT, font=("Sans", -22),
              wraplength=1000).pack(pady=5)
     text = tk.Text(root, font=("Sans", -20), bg="#22252b", fg=TEXT, wrap="word")
     text.pack(fill="both", expand=True, padx=30, pady=10)
     i = 0
-    while i < len(d["detalle"]):
-        r = d["detalle"][i]
-        text.insert("end", "%d. %s\n" % (i + 1, r["enunciado"]))
+    while i < len(d["detail"]):
+        r = d["detail"][i]
+        text.insert("end", "%d. %s\n" % (i + 1, r["statement"]))
         text.insert("end", tr("   Tu respuesta: %s\n", "   Your answer: %s\n") % (
-            r["respuesta"] or tr("(sin responder)", "(unanswered)")))
-        text.insert("end", tr("   Puntaje: %.1f — %s\n\n", "   Score: %.1f — %s\n\n") % (r["puntaje"], r["explicacion"]))
+            r["answer"] or tr("(sin responder)", "(unanswered)")))
+        text.insert("end", tr("   Puntaje: %.1f — %s\n\n", "   Score: %.1f — %s\n\n") % (r["score"], r["explanation"]))
         i = i + 1
-    text.insert("end", tr("Patrones: %s\n", "Patterns: %s\n") % d.get("comentario_patrones", ""))
+    text.insert("end", tr("Patrones: %s\n", "Patterns: %s\n") % d.get("patterns_comment", ""))
     text.config(state="disabled")
     tk.Button(root, text=tr("Cerrar", "Close"), font=("Sans", -22, "bold"), bg=ACCENT, fg="black",
               command=root.destroy).pack(pady=15, ipadx=20)

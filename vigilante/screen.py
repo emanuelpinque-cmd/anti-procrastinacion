@@ -8,15 +8,15 @@ from PIL import Image
 
 def active_window():
     """Return dict with class, title and pid of the focused window (or empty values)."""
-    v = {"clase": "", "titulo": "", "pid": 0, "direccion": ""}
+    v = {"window_class": "", "title": "", "pid": 0, "address": ""}
     try:
         out = subprocess.run(["hyprctl", "activewindow", "-j"], capture_output=True,
                              text=True, timeout=5).stdout
         d = json.loads(out)
-        v["clase"] = d.get("class", "") or ""
-        v["titulo"] = d.get("title", "") or ""
+        v["window_class"] = d.get("class", "") or ""
+        v["title"] = d.get("title", "") or ""
         v["pid"] = d.get("pid", 0) or 0
-        v["direccion"] = d.get("address", "") or ""
+        v["address"] = d.get("address", "") or ""
     except (subprocess.SubprocessError, json.JSONDecodeError, OSError):
         # No window focused (empty workspace) or hyprctl failed
         pass
@@ -26,7 +26,7 @@ def active_window():
 def visible_windows():
     """Windows on the workspaces shown right now (one per monitor).
 
-    Returns a list of dicts (clase, titulo, pid, direccion, enfocada, monitor).
+    Returns a list of dicts (window_class, title, pid, address, focused, monitor).
     The focused one goes first.
     """
     result = []
@@ -35,7 +35,7 @@ def visible_windows():
                                              text=True, timeout=5).stdout)
         clients = json.loads(subprocess.run(["hyprctl", "clients", "-j"], capture_output=True,
                                             text=True, timeout=5).stdout)
-        focused = active_window()["direccion"]
+        focused = active_window()["address"]
     except (subprocess.SubprocessError, json.JSONDecodeError, OSError):
         return result
     active_workspaces = []
@@ -45,10 +45,10 @@ def visible_windows():
         visible = c.get("mapped", True) and not c.get("hidden", False)
         on_screen = c["workspace"]["id"] in active_workspaces or c.get("pinned", False)
         if visible and on_screen and c.get("class", "").lower() != "vigilante-popup":
-            v = {"clase": c.get("class", ""), "titulo": c.get("title", ""), "pid": c.get("pid", 0),
-                 "direccion": c.get("address", ""), "enfocada": c.get("address") == focused,
+            v = {"window_class": c.get("class", ""), "title": c.get("title", ""), "pid": c.get("pid", 0),
+                 "address": c.get("address", ""), "focused": c.get("address") == focused,
                  "monitor": c.get("monitor", 0)}
-            if v["enfocada"]:
+            if v["focused"]:
                 result.insert(0, v)
             else:
                 result.append(v)
@@ -68,12 +68,12 @@ def capture_lesson(path):
     """Capture only the class window (Meet) at full resolution if it is visible;
     otherwise the full screen. Returns True if it worked."""
     for v in visible_windows():
-        if "meet" in v["titulo"].lower():
+        if "meet" in v["title"].lower():
             try:
                 clients = json.loads(subprocess.run(["hyprctl", "clients", "-j"], capture_output=True,
                                                     text=True, timeout=5).stdout)
                 for c in clients:
-                    if c.get("address") == v["direccion"]:
+                    if c.get("address") == v["address"]:
                         x, y = c["at"]
                         w, h = c["size"]
                         r = subprocess.run(["grim", "-t", "png", "-l", "0", "-g",
@@ -118,30 +118,30 @@ def hash_distance(h1, h2):
 def classify_window(cfg, window):
     """Compare the window against the lists.
 
-    Returns "prohibida", "sospechosa", "permitida" or "desconocida".
+    Returns "forbidden", "suspicious", "allowed" or "unknown".
     Prohibited title wins over allowed app (Instagram inside Chrome is prohibited).
     """
-    lists = cfg["listas"]
-    window_class = window["clase"].lower()
-    title = window["titulo"].lower()
+    lists = cfg["lists"]
+    window_class = window["window_class"].lower()
+    title = window["title"].lower()
 
-    for a in lists["apps_prohibidas"]:
+    for a in lists["forbidden_apps"]:
         if a in window_class:
-            return "prohibida"
-    for t in lists["titulos_prohibidos"]:
+            return "forbidden"
+    for t in lists["forbidden_titles"]:
         if t in title:
-            return "prohibida"
-    for t in lists.get("titulos_musica", []):
+            return "forbidden"
+    for t in lists.get("music_titles", []):
         if t in title:
             # Music tab (nightcore, playlists...): no triggers; Claude still sees it in reviews
-            return "musica"
-    for t in lists["titulos_sospechosos"]:
+            return "music"
+    for t in lists["suspicious_titles"]:
         if t in title:
-            return "sospechosa"
-    for t in lists["titulos_permitidos"]:
+            return "suspicious"
+    for t in lists["allowed_titles"]:
         if t in title:
-            return "permitida"
-    for a in lists["apps_permitidas"]:
+            return "allowed"
+    for a in lists["allowed_apps"]:
         if a in window_class:
-            return "permitida"
-    return "desconocida"
+            return "allowed"
+    return "unknown"

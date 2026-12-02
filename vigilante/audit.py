@@ -5,10 +5,11 @@ local triggers, verdicts), the camera photos used to label the phone filter (to 
 them by eye) and the current parameters. It returns:
   - labels to fix  -> applied to the learned examples, the filter is retrained
   - parameter tweaks (only from a whitelist, clamped to safe bounds) -> saved in
-    ~/.local/state/vigilante/ajustes.json (applied over config.toml), with history
+    ~/.local/state/vigilante/adjustments.json (applied over config.toml), with history
   - problems and recommendations -> go to the report
 
-Undo all tweaks: delete ~/.local/state/vigilante/ajustes.json
+Undo all tweaks: delete ~/.local/state/vigilante/adjustments.json (and the old ajustes.json, which is
+still read when the new file does not exist)
 """
 
 import json
@@ -18,27 +19,29 @@ import time
 
 from . import learning
 from . import claude_cli
+from . import compat
+from .report import _action_text, _origin_text
 from .i18n import tr
 
 log = logging.getLogger("audit")
 
 STATE_DIR = os.path.expanduser("~/.local/state/vigilante")
-ADJUSTMENTS_FILE = os.path.join(STATE_DIR, "ajustes.json")
-HISTORY_FILE = os.path.join(STATE_DIR, "ajustes_historial.jsonl")
+ADJUSTMENTS_FILE = os.path.join(STATE_DIR, "adjustments.json")
+HISTORY_FILE = os.path.join(STATE_DIR, "adjustments_history.jsonl")
 
 # Parameters the audit may change: "section.key" -> (min, max, is_integer)
 ALLOWED_PARAMS = {
-    "detector.umbral_celular": (0.2, 0.7, False),
-    "detector.umbral_prob": (0.4, 0.9, False),
-    "detector.muestras_celular": (1, 4, True),
-    "detector.segundos_ausente": (20, 180, True),
-    "disparadores.camara_umbral": (0.2, 1.0, False),
-    "confianza.baja_falta": (0.2, 1.0, False),
-    "confianza.recupera": (0.1, 0.5, False),
-    "confianza.gracia_segundos": (20, 90, True),
-    "intervalos.revision_min": (180, 900, True),
-    "intervalos.revision_max": (300, 1200, True),
-    "umbrales.confianza_minima": (0.5, 0.9, False),
+    "detector.phone_threshold": (0.2, 0.7, False),
+    "detector.prob_threshold": (0.4, 0.9, False),
+    "detector.phone_samples": (1, 4, True),
+    "detector.absent_seconds": (20, 180, True),
+    "triggers.camera_threshold": (0.2, 1.0, False),
+    "trust.drop_per_miss": (0.2, 1.0, False),
+    "trust.recovery": (0.1, 0.5, False),
+    "trust.grace_seconds": (20, 90, True),
+    "intervals.review_min": (180, 900, True),
+    "intervals.review_max": (300, 1200, True),
+    "thresholds.min_confidence": (0.5, 0.9, False),
 }
 
 SYSTEM_PROMPT = tr("""Sos el auditor técnico de un sistema anti-procrastinación. Un estudiante usa un \
@@ -61,38 +64,38 @@ error. Answer only with the requested JSON, in English.""")
 SCHEMA = {
     "type": "object",
     "properties": {
-        "resumen": {"type": "string"},
-        "problemas": {"type": "array", "items": {"type": "string"}},
-        "etiquetas_corregir": {
+        "summary": {"type": "string"},
+        "problems": {"type": "array", "items": {"type": "string"}},
+        "labels_to_fix": {
             "type": "array",
             "items": {
                 "type": "object",
-                "properties": {"ref": {"type": "string"}, "celular_en_mano": {"type": "boolean"},
-                               "motivo": {"type": "string"}},
-                "required": ["ref", "celular_en_mano", "motivo"],
+                "properties": {"ref": {"type": "string"}, "phone_in_hand": {"type": "boolean"},
+                               "reason": {"type": "string"}},
+                "required": ["ref", "phone_in_hand", "reason"],
             },
         },
-        "ajustes": {
+        "adjustments": {
             "type": "array",
             "items": {
                 "type": "object",
-                "properties": {"parametro": {"type": "string"}, "valor": {"type": "number"},
-                               "motivo": {"type": "string"}},
-                "required": ["parametro", "valor", "motivo"],
+                "properties": {"parameter": {"type": "string"}, "value": {"type": "number"},
+                               "reason": {"type": "string"}},
+                "required": ["parameter", "value", "reason"],
             },
         },
-        "recomendaciones": {"type": "array", "items": {"type": "string"}},
+        "recommendations": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["resumen", "problemas", "etiquetas_corregir", "ajustes", "recomendaciones"],
+    "required": ["summary", "problems", "labels_to_fix", "adjustments", "recommendations"],
 }
 
 
 def read_adjustments():
-    try:
-        with open(ADJUSTMENTS_FILE) as f:
-            return json.load(f)
-    except (OSError, json.JSONDecodeError):
+    # Through compat: old ajustes.json if the new file does not exist; dotted config paths come back in English
+    data = compat.read_json(ADJUSTMENTS_FILE, {})
+    if not isinstance(data, dict):
         return {}
+    return data
 
 
 def apply_adjustments(cfg):
@@ -109,42 +112,54 @@ def _param_value(cfg, key):
     return cfg.get(section, {}).get(name)
 
 
+def _verdict_text(verdict):
+    """Display text of a persisted English verdict (the Spanish prompt keeps the Spanish words)."""
+    texts = {"focused": tr("concentrado", "focused"), "music": tr("musica", "music"),
+             "distracted": tr("distraido", "distracted"), "absent": tr("ausente", "absent"),
+             "phone": tr("celular", "phone"), "cheat": tr("trampa", "cheat"), "doubtful": tr("dudoso", "doubtful")}
+    return texts.get(verdict, verdict)
+
+
+def _type_text(event_type):
+    """Display text of an event type in the timeline (upper case)."""
+    texts = {"cheat": tr("trampa", "cheat"), "quiz": tr("evaluacion", "quiz"),
+             "allocation": tr("reparto", "allocation"), "system": tr("sistema", "system")}
+    return texts.get(event_type, event_type).upper()
+
+
 def build_timeline(events):
     lines = []
     for e in events:
-        t = e["tipo"]
-        if t == "revision":
+        t = e["type"]
+        if t == "review":
             lines.append(tr("%s REVISIÓN motivo=%s modelo=%s%s veredicto=%s (%.2f) celular_en_mano=%s | "
                             "pantalla: %s | cámara: %s",
                             "%s REVIEW reason=%s model=%s%s verdict=%s (%.2f) phone_in_hand=%s | "
                             "screen: %s | camera: %s") % (
-                              e["hora"], e.get("motivo", ""), e["modelo"],
-                              tr(" (Haiku había dicho %s)", " (Haiku had said %s)") % e["haiku"] if e.get("haiku") else "",
-                              e["veredicto"], e["confianza"], e.get("celular_en_mano"),
-                              e.get("pantalla_ve", ""), e.get("camara_ve", "")))
-        elif t == "accion":
+                              e["time"], e.get("reason", ""), e["model"],
+                              tr(" (Haiku había dicho %s)", " (Haiku had said %s)") % _verdict_text(e["haiku"]) if e.get("haiku") else "",
+                              _verdict_text(e["verdict"]), e["confidence"], e.get("phone_in_hand"),
+                              e.get("screen_sees", ""), e.get("camera_sees", "")))
+        elif t == "action":
             lines.append(tr("%s CASTIGO #%s (%s): %s", "%s PUNISHMENT #%s (%s): %s") % (
-                e["hora"], e.get("reincidencia"), e.get("origen"), e.get("accion")))
-        elif t in ("local", "trampa", "plan", "sistema", "evaluacion", "reparto"):
-            data = {k: v for k, v in e.items() if k not in ("hora", "tipo", "mensaje")}
-            lines.append("%s %s %s" % (e["hora"], t.upper(), json.dumps(data, ensure_ascii=False)[:200]))
+                e["time"], e.get("strike"), _origin_text(e.get("origin")), _action_text(e.get("action", ""))))
+        elif t in ("local", "cheat", "plan", "system", "quiz", "allocation"):
+            data = {k: v for k, v in e.items() if k not in ("time", "type", "message")}
+            lines.append("%s %s %s" % (e["time"], _type_text(t), json.dumps(data, ensure_ascii=False)[:200]))
     return "\n".join(lines)
 
 
 def audit(cfg, session, stats, captures_folder, use_opus):
     """Run the audit and apply its corrections. Returns (report_text, call_info)."""
     events = session.read_events()
-    if not any(e["tipo"] == "revision" for e in events):
+    if not any(e["type"] == "review" for e in events):
         return "", None
 
     # Examples learned in this session, with the photo they came from (to re-check them)
     examples = []
-    if os.path.exists(learning.EXAMPLES_FILE):
-        with open(learning.EXAMPLES_FILE) as f:
-            for line in f:
-                d = json.loads(line)
-                if d.get("fuente") == "claude" and d.get("ts", 0) >= session.start.timestamp():
-                    examples.append(d)
+    for d in learning.read_examples():
+        if d.get("source") == "claude" and d.get("ts", 0) >= session.start.timestamp():
+            examples.append(d)
     images = []
     examples_text = []
     for d in examples:
@@ -152,7 +167,7 @@ def audit(cfg, session, stats, captures_folder, use_opus):
         examples_text.append(tr("ref=%s etiqueta_actual=%s features(celular_max=%.2f)",
                                 "ref=%s current_label=%s features(phone_max=%.2f)") % (
             ref, tr("celular", "phone") if d["y"] == 1 else tr("sin celular", "no phone"), d["f"][0]))
-        path = os.path.join(captures_folder, ref) if captures_folder and ref else ""
+        path = learning.photo_path(session.folder, ref) if captures_folder and ref else ""
         # Photos to re-check: every phone label, plus false alarms (max 8 images)
         if path and os.path.exists(path) and len(images) < 8 and (d["y"] == 1 or d["f"][0] >= 0.3):
             images.append((tr("Foto ref=%s (etiqueta actual: %s):", "Photo ref=%s (current label: %s):") % (
@@ -164,65 +179,61 @@ def audit(cfg, session, stats, captures_folder, use_opus):
         "Ejemplos que el filtro de celular aprendió en esta sesión (podés corregir su etiqueta por ref):\n%s\n\n"
         "Parámetros actuales (podés proponer cambios SOLO de estos, con límites %s):\n%s\n\n"
         "Estadísticas: %s\n\n"
-        "Devolvé: resumen (2-3 oraciones), problemas encontrados, etiquetas_corregir (solo si la foto "
-        "muestra claramente lo contrario), ajustes (solo con evidencia clara) y recomendaciones.",
+        "Devolvé: summary (2-3 oraciones), problems encontrados, labels_to_fix (solo si la foto "
+        "muestra claramente lo contrario), adjustments (solo con evidencia clara) y recommendations.",
         "Subject/task: %s\n\nSession timeline:\n%s\n\n"
         "Examples the phone filter learned in this session (you can correct their label by ref):\n%s\n\n"
         "Current parameters (you may propose changes ONLY to these, with limits %s):\n%s\n\n"
         "Statistics: %s\n\n"
-        "Return: resumen (2-3 sentences), problemas found, etiquetas_corregir (only if the photo "
-        "clearly shows the opposite), ajustes (only with clear evidence) and recomendaciones.") % (
-            session.lesson["materia"], build_timeline(events),
+        "Return: summary (2-3 sentences), problems found, labels_to_fix (only if the photo "
+        "clearly shows the opposite), adjustments (only with clear evidence) and recommendations.") % (
+            session.lesson["subject"], build_timeline(events),
             "\n".join(examples_text) or tr("(ninguno)", "(none)"),
             json.dumps({k: [v[0], v[1]] for k, v in ALLOWED_PARAMS.items()}),
             json.dumps(params), json.dumps(stats, ensure_ascii=False)[:1500])
 
-    m = cfg["modelos"]
-    model = m.get("auditoria_opus", "opus") if use_opus else m.get("auditoria", "sonnet")
+    m = cfg["models"]
+    model = m.get("audit_opus", "opus") if use_opus else m.get("audit", "sonnet")
     res, info = claude_cli.ask(model, SYSTEM_PROMPT, text, images, SCHEMA,
-                               m.get("timeout_segundos", 90) * 4, m.get("effort_auditoria", ""))
-    info["nivel"] = 4
+                               m.get("timeout_seconds", 90) * 4, m.get("effort_audit", ""))
+    info["level"] = 4
     if res is None:
         log.warning(tr("La auditoría falló: %s", "The audit failed: %s"), info["error"])
         return "", info
 
-    output = [tr("**Auditoría (%s):** %s", "**Audit (%s):** %s") % (model, res["resumen"])]
-    for p in res["problemas"]:
+    output = [tr("**Auditoría (%s):** %s", "**Audit (%s):** %s") % (model, res["summary"])]
+    for p in res["problems"]:
         output.append(tr("- Problema: ", "- Problem: ") + p)
 
     # 1) Fix labels and retrain the filter
-    fixes = {c["ref"]: c for c in res["etiquetas_corregir"]}
-    if fixes and os.path.exists(learning.EXAMPLES_FILE):
-        with open(learning.EXAMPLES_FILE) as f:
-            lines = f.readlines()
-        new_lines = []
+    fixes = {c["ref"]: c for c in res["labels_to_fix"]}
+    all_examples = learning.read_examples()
+    if fixes and all_examples:
         changed = 0
-        for line in lines:
-            d = json.loads(line)
+        for d in all_examples:
             c = fixes.get(d.get("ref", ""))
-            if c is not None and d.get("fuente") == "claude":
-                new_label = 1 if c["celular_en_mano"] else 0
+            if c is not None and d.get("source") == "claude":
+                new_label = 1 if c["phone_in_hand"] else 0
                 if new_label != d["y"]:
                     d["y"] = new_label
-                    d["corregido_por"] = model
+                    d["corrected_by"] = model
                     changed = changed + 1
                     output.append(tr("- Etiqueta corregida (%s): %s → %s. %s", "- Label corrected (%s): %s → %s. %s") % (
                         d["ref"], tr("celular", "phone") if not new_label else tr("sin celular", "no phone"),
-                        tr("celular", "phone") if new_label else tr("sin celular", "no phone"), c["motivo"]))
-            new_lines.append(json.dumps(d) + "\n")
+                        tr("celular", "phone") if new_label else tr("sin celular", "no phone"), c["reason"]))
         if changed:
-            with open(learning.EXAMPLES_FILE, "w") as f:
-                f.writelines(new_lines)
+            # Writes the NEW file only (the old examples file stays untouched as backup)
+            learning.rewrite_examples(all_examples)
             learning.train()
 
     # 2) Parameter tweaks: whitelist + bounds, saved apart from config.toml, with history
     adjustments = read_adjustments()
-    for a in res["ajustes"]:
-        key = a["parametro"]
+    for a in res["adjustments"]:
+        key = compat.upgrade_setting_path(a["parameter"])
         if key not in ALLOWED_PARAMS:
             continue
         minimum, maximum, is_integer = ALLOWED_PARAMS[key]
-        value = min(maximum, max(minimum, a["valor"]))
+        value = min(maximum, max(minimum, a["value"]))
         if is_integer:
             value = int(round(value))
         previous = _param_value(cfg, key)
@@ -231,16 +242,16 @@ def audit(cfg, session, stats, captures_folder, use_opus):
         adjustments[key] = value
         os.makedirs(STATE_DIR, exist_ok=True)
         with open(HISTORY_FILE, "a") as f:
-            f.write(json.dumps({"ts": int(time.time()), "modelo": model, "parametro": key,
-                                "antes": previous, "despues": value, "motivo": a["motivo"]},
+            f.write(json.dumps({"ts": int(time.time()), "model": model, "parameter": key,
+                                "before": previous, "after": value, "reason": a["reason"]},
                                ensure_ascii=False) + "\n")
-        output.append(tr("- Ajuste: %s %s → %s. %s", "- Adjustment: %s %s → %s. %s") % (key, previous, value, a["motivo"]))
-    if res["ajustes"]:
+        output.append(tr("- Ajuste: %s %s → %s. %s", "- Adjustment: %s %s → %s. %s") % (key, previous, value, a["reason"]))
+    if res["adjustments"]:
         with open(ADJUSTMENTS_FILE, "w") as f:
             json.dump(adjustments, f, indent=1)
 
-    for r in res["recomendaciones"]:
+    for r in res["recommendations"]:
         output.append(tr("- Recomendación: ", "- Recommendation: ") + r)
     final_text = "\n".join(output)
-    log.info(tr("Auditoría: %s", "Audit: %s"), res["resumen"])
+    log.info(tr("Auditoría: %s", "Audit: %s"), res["summary"])
     return final_text, info

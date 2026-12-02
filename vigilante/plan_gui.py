@@ -5,8 +5,8 @@
     (the old Spanish modes "inicio" / "seguir" still work)
 
 Prints one JSON line to stdout:
-    {"tipo": "pomodoro", "cantidad": 2}   or   {"tipo": "flow", "minutos": 45}
-    {"tipo": "terminar"}                   (only in "continue")
+    {"type": "pomodoro", "count": 2}   or   {"type": "flow", "minutes": 45}
+    {"type": "finish"}                     (only in "continue")
 If the window is closed, nothing is printed (the watcher uses its default).
 """
 
@@ -38,7 +38,7 @@ def main():
         done = sys.argv[3]
     # "seguir" is the old Spanish name of the "continue" mode
     is_continue = mode == "continue" or mode == "seguir"
-    choice = {"valor": None}
+    choice = {"value": None}
 
     root = tk.Tk(className="vigilante-plan")
     root.title(tr("¿Cuánto vas a estudiar?", "How long will you study?"))
@@ -58,7 +58,7 @@ def main():
     tk.Label(root, text=sub, bg=BG, fg=TEXT, font=("Sans", -22), wraplength=900).pack(pady=(0, 15))
 
     def pick(value):
-        choice["valor"] = value
+        choice["value"] = value
         root.destroy()
 
     def row(row_title, options, color):
@@ -71,12 +71,12 @@ def main():
                       activebackground=color, width=9,
                       command=lambda v=value: pick(v)).pack(side="left", padx=6, ipady=6)
 
-    row("Pomodoro", [("1  (25′)", {"tipo": "pomodoro", "cantidad": 1}),
-                     ("2  (55′)", {"tipo": "pomodoro", "cantidad": 2}),
-                     ("4  (2 h)", {"tipo": "pomodoro", "cantidad": 4})], RED)
-    row("Flow", [("20 min", {"tipo": "flow", "minutos": 20}),
-                 ("45 min", {"tipo": "flow", "minutos": 45}),
-                 ("90 min", {"tipo": "flow", "minutos": 90})], BLUE)
+    row("Pomodoro", [("1  (25′)", {"type": "pomodoro", "count": 1}),
+                     ("2  (55′)", {"type": "pomodoro", "count": 2}),
+                     ("4  (2 h)", {"type": "pomodoro", "count": 4})], RED)
+    row("Flow", [("20 min", {"type": "flow", "minutes": 20}),
+                 ("45 min", {"type": "flow", "minutes": 45}),
+                 ("90 min", {"type": "flow", "minutes": 90})], BLUE)
 
     other = tk.Frame(root, bg=BG)
     other.pack(pady=12)
@@ -89,7 +89,7 @@ def main():
     def other_ok(event=None):
         text = box.get().strip()
         if text.isdigit() and 1 <= int(text) <= 300:
-            pick({"tipo": "flow", "minutos": int(text)})
+            pick({"type": "flow", "minutes": int(text)})
         else:
             box.config(bg="#5a1d1d")
 
@@ -100,11 +100,11 @@ def main():
     if is_continue:
         tk.Button(root, text=tr("Terminar por hoy (evaluación)", "Finish for today (evaluation)"),
                   font=("Sans", -22, "bold"), bg=GREEN,
-                  fg="black", command=lambda: pick({"tipo": "terminar"})).pack(pady=15, ipadx=15, ipady=6)
+                  fg="black", command=lambda: pick({"type": "finish"})).pack(pady=15, ipadx=15, ipady=6)
 
     root.mainloop()
-    if choice["valor"] is not None:
-        print(json.dumps(choice["valor"]))
+    if choice["value"] is not None:
+        print(json.dumps(choice["value"]))
 
 
 if __name__ == "__main__":

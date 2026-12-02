@@ -74,7 +74,7 @@ class Detector:
         return result
 
     def summarize(self, frame):
-        """{'personas': n, 'celular': best phone score, 'f': features for the learned filter, 'ms': time} (persisted keys).
+        """{'people': n, 'phone': best phone score, 'f': features for the learned filter, 'ms': time} (persisted keys).
         Persons count only above 0.5 (weak boxes are noise); phones are kept from 0.15 for the filter."""
         from .learning import features_from_detections
         t0 = time.time()
@@ -86,7 +86,7 @@ class Detector:
                 people = people + 1
             if coco_class == COCO_PHONE and score > phone:
                 phone = score
-        return {"personas": people, "celular": round(phone, 2), "f": features_from_detections(dets),
+        return {"people": people, "phone": round(phone, 2), "f": features_from_detections(dets),
                 "ms": int((time.time() - t0) * 1000)}
 
 

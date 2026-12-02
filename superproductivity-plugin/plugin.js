@@ -16,22 +16,23 @@ fs.renameSync(tmp, path.join(dir, 'superproductivity.json'));
 return true;
 `;
 
-// Focus-mode actions -> watcher state (values are persisted: they stay as the Python side expects)
+// Focus-mode actions -> watcher state (English values: the Python side upgrades the old Spanish ones)
+const PLUGIN_VERSION = "0.8.0";  // written to the state file: its absence means the old (Spanish) plugin
 const ACTIONS = {
-  "[FocusMode] Start Session": "sesion",
-  "[FocusMode] Resume Session": "sesion",
-  "[FocusMode] Complete Break": "sesion",
-  "[FocusMode] Skip Break": "sesion",
-  "[Pomodoro] Start Pomodoro": "sesion",
-  "[FocusMode] Pause Session": "pausa",
-  "[FocusMode] Start Break": "descanso",
-  "[FocusMode] Complete Session": "descanso",
-  "[FocusMode] Cancel Session": "inactivo",
-  "[FocusMode] End Flowtime Session": "inactivo",
+  "[FocusMode] Start Session": "session",
+  "[FocusMode] Resume Session": "session",
+  "[FocusMode] Complete Break": "session",
+  "[FocusMode] Skip Break": "session",
+  "[Pomodoro] Start Pomodoro": "session",
+  "[FocusMode] Pause Session": "pause",
+  "[FocusMode] Start Break": "break",
+  "[FocusMode] Complete Session": "break",
+  "[FocusMode] Cancel Session": "idle",
+  "[FocusMode] End Flowtime Session": "idle",
 };
 
 const state = {
-  focus: "inactivo",
+  focus: "idle",
   focusSince: Date.now(),
   durationMin: null,  // length of the focus block (min), if SP tells us
   breakMin: null,     // length of the current break (min), if SP tells us
@@ -40,7 +41,7 @@ const state = {
   trackingSince: Date.now(),
   completedSessions: 0,  // focus sessions SP completed since SP started (pomodoros / countdowns)
   focusMode: null,        // "Pomodoro" | "Countdown" | "Flowtime" (last one set)
-  event: "inicio",
+  event: "start",
 };
 
 const MS_MIN = 60000;
@@ -82,31 +83,32 @@ async function taskData(id) {
     .map((x) => (x.isDone ? "[x] " : "[ ] ") + x.title);
   return {
     id: t.id,
-    titulo: parent ? parent.title + " > " + t.title : t.title,
-    notas: ((parent && parent.notes ? parent.notes + "\n" : "") + (t.notes || "")).slice(0, 1500),
-    proyecto: project,
-    etiquetas: tagTitles,
-    subtareas: subtasks,
-    estimado_min: Math.round((t.timeEstimate || 0) / MS_MIN),
-    gastado_min: Math.round((t.timeSpent || 0) / MS_MIN),
-    hecha: !!t.isDone,
+    title: parent ? parent.title + " > " + t.title : t.title,
+    notes: ((parent && parent.notes ? parent.notes + "\n" : "") + (t.notes || "")).slice(0, 1500),
+    project: project,
+    tags: tagTitles,
+    subtasks: subtasks,
+    estimate_min: Math.round((t.timeEstimate || 0) / MS_MIN),
+    spent_min: Math.round((t.timeSpent || 0) / MS_MIN),
+    done: !!t.isDone,
   };
 }
 
 async function writeState(eventName) {
   state.event = eventName;
   const output = {
+    plugin_version: PLUGIN_VERSION,
     ts: Date.now(),
-    evento: eventName,
-    foco: state.focus,
-    foco_desde: state.focusSince,
-    duracion_min: state.durationMin,
-    descanso_min: state.breakMin,
-    trackeando: state.taskId !== null,
-    sesiones_completas: state.completedSessions,
-    modo_foco: state.focusMode,
-    trackeando_desde: state.trackingSince,
-    tarea: await taskData(state.taskId || state.lastTaskId),
+    event: eventName,
+    focus: state.focus,
+    focus_since: state.focusSince,
+    duration_min: state.durationMin,
+    break_min: state.breakMin,
+    tracking: state.taskId !== null,
+    completed_sessions: state.completedSessions,
+    focus_mode: state.focusMode,
+    tracking_since: state.trackingSince,
+    task: await taskData(state.taskId || state.lastTaskId),
   };
   const r = await PluginAPI.executeNodeScript({ script: SCRIPT, args: [JSON.stringify(output)], timeout: 5000 });
   if (!r || !r.success) {
@@ -122,12 +124,12 @@ PluginAPI.registerHook("currentTaskChange", async (e) => {
     if (next !== null) {
       state.lastTaskId = next;
     }
-    await writeState(next === null ? "tarea_pausada" : "tarea");
+    await writeState(next === null ? "task_paused" : "task");
   }
 });
 
 PluginAPI.registerHook("taskComplete", async () => {
-  await writeState("tarea_completada");
+  await writeState("task_completed");
 });
 
 PluginAPI.registerHook("action", async (a) => {
@@ -154,13 +156,13 @@ PluginAPI.registerHook("action", async (a) => {
   // Session or break length, if the action carries it (ms)
   const dur = action.duration || (action.payload && action.payload.duration);
   if (typeof dur === "number" && dur > 0) {
-    if (next === "descanso") {
+    if (next === "break") {
       state.breakMin = Math.round(dur / MS_MIN);
-    } else if (next === "sesion") {
+    } else if (next === "session") {
       state.durationMin = Math.round(dur / MS_MIN);
     }
   }
-  if (next === "sesion") {
+  if (next === "session") {
     state.breakMin = null;
   }
   await writeState(type);
@@ -168,26 +170,26 @@ PluginAPI.registerHook("action", async (a) => {
 
 // ---------------------------------------------------------------------------
 // Command channel: Claude (or any local script) writes
-//   ~/.local/state/vigilante/sp_comandos.json  = [ {op, ...}, ... ]
+//   ~/.local/state/vigilante/sp_commands.json  = [ {op, ...}, ... ]
 // and the plugin runs them with the official API every 5 s. Results go to
-// sp_resultados.json and "exportar" writes sp_export.json.
-// Ops (wire names stay Spanish: they are the file format): addTag {title, color?} | addProject {title} |
-//      addTask {title, notes?, proyecto?, etiquetas?[], estimado_min?, dueDay?, padre?} |
-//      updateTask {taskId, cambios{}} | startTask {taskId} | exportar |
-//      startFocus {taskId, modo: "Pomodoro"|"Countdown", minutos} | stopFocus |
-//      moverTiempo {desde, dia, hacia: [{taskId, ms}]}
-// "padre" (parent) can be a real task id or "ref:<ref>" of an addTask in the same batch.
+// sp_results.json and "export" writes sp_export.json.
+// Ops: addTag {title, color?} | addProject {title} |
+//      addTask {title, notes?, project?, tags?[], estimate_min?, dueDay?, parent?} |
+//      updateTask {taskId, changes{}} | startTask {taskId} | export |
+//      startFocus {taskId, mode: "Pomodoro"|"Countdown", minutes} | stopFocus |
+//      moveTime {from_task, day, to: [{taskId, ms}]}
+// "parent" can be a real task id or "ref:<ref>" of an addTask in the same batch.
 // ---------------------------------------------------------------------------
 const READ_COMMANDS = `
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const filePath = path.join(os.homedir(), '.local', 'state', 'vigilante', 'sp_comandos.json');
+const filePath = path.join(os.homedir(), '.local', 'state', 'vigilante', 'sp_commands.json');
 if (!fs.existsSync(filePath)) {
   return null;
 }
 const text = fs.readFileSync(filePath, 'utf8');
-fs.renameSync(filePath, filePath + '.procesado');
+fs.renameSync(filePath, filePath + '.processed');
 return text;
 `;
 
@@ -228,21 +230,21 @@ async function exportAll() {
   tags.forEach((t) => { tagName[t.id] = t.title; });
   await saveFile("sp_export.json", {
     ts: Date.now(),
-    proyectos: projects.map((p) => ({ id: p.id, titulo: p.title })),
-    etiquetas: tags.map((t) => ({ id: t.id, titulo: t.title })),
-    tareas: tasks.map((t) => ({
-      id: t.id, titulo: t.title, hecha: !!t.isDone, proyecto: projectName[t.projectId] || "",
-      etiquetas: (t.tagIds || []).map((x) => tagName[x] || x), padre: t.parentId || null,
-      notas: (t.notes || "").slice(0, 500), estimado_min: Math.round((t.timeEstimate || 0) / MS_MIN),
-      gastado_min: Math.round((t.timeSpent || 0) / MS_MIN), dueDay: t.dueDay || null,
-      tiempo_por_dia_min: Object.fromEntries(Object.entries(t.timeSpentOnDay || {})
+    projects: projects.map((p) => ({ id: p.id, title: p.title })),
+    tags: tags.map((t) => ({ id: t.id, title: t.title })),
+    tasks: tasks.map((t) => ({
+      id: t.id, title: t.title, done: !!t.isDone, project: projectName[t.projectId] || "",
+      tags: (t.tagIds || []).map((x) => tagName[x] || x), parent: t.parentId || null,
+      notes: (t.notes || "").slice(0, 500), estimate_min: Math.round((t.timeEstimate || 0) / MS_MIN),
+      spent_min: Math.round((t.timeSpent || 0) / MS_MIN), dueDay: t.dueDay || null,
+      time_per_day_min: Object.fromEntries(Object.entries(t.timeSpentOnDay || {})
         .map(([d, ms]) => [d, Math.round(ms / MS_MIN)])),
     })),
   });
 }
 
 async function runCommand(c, refs) {
-  if (c.op === "exportar") {
+  if (c.op === "export") {
     await exportAll();
     return "ok";
   }
@@ -265,27 +267,27 @@ async function runCommand(c, refs) {
     if (c.notes) {
       data.notes = c.notes;
     }
-    if (c.estimado_min) {
-      data.timeEstimate = c.estimado_min * MS_MIN;
+    if (c.estimate_min) {
+      data.timeEstimate = c.estimate_min * MS_MIN;
     }
     if (c.dueDay) {
       data.dueDay = c.dueDay;
     }
-    if (c.proyecto) {
-      const p = (await PluginAPI.getAllProjects()).find((x) => x.title === c.proyecto);
+    if (c.project) {
+      const p = (await PluginAPI.getAllProjects()).find((x) => x.title === c.project);
       if (p) {
         data.projectId = p.id;
       }
     }
-    if (c.etiquetas && c.etiquetas.length) {
+    if (c.tags && c.tags.length) {
       const tags = await PluginAPI.getAllTags();
-      data.tagIds = c.etiquetas.map((n) => {
+      data.tagIds = c.tags.map((n) => {
         const t = tags.find((x) => x.title === n);
         return t ? t.id : null;
       }).filter((x) => x);
     }
-    if (c.padre) {
-      data.parentId = c.padre.startsWith("ref:") ? refs[c.padre.slice(4)] : c.padre;
+    if (c.parent) {
+      data.parentId = c.parent.startsWith("ref:") ? refs[c.parent.slice(4)] : c.parent;
     }
     const id = idOf(await PluginAPI.addTask(data));
     if (c.ref) {
@@ -293,17 +295,17 @@ async function runCommand(c, refs) {
     }
     return id;
   }
-  if (c.op === "moverTiempo") {
+  if (c.op === "moveTime") {
     // Move tracked time of one day from a task (e.g. "General") to other tasks (its siblings).
-    // c = {desde, dia: "YYYY-MM-DD", hacia: [{taskId, ms}]}
+    // c = {from_task, day: "YYYY-MM-DD", to: [{taskId, ms}]}
     const tasks = await PluginAPI.getTasks();
-    const source = tasks.find((x) => x.id === c.desde);
+    const source = tasks.find((x) => x.id === c.from_task);
     if (!source) {
       throw new Error("no existe la tarea origen");
     }
-    const available = (source.timeSpentOnDay || {})[c.dia] || 0;
+    const available = (source.timeSpentOnDay || {})[c.day] || 0;
     let total = 0;
-    for (const h of c.hacia) {
+    for (const h of c.to) {
       const t = tasks.find((x) => x.id === h.taskId);
       let ms = Math.max(0, Math.round(h.ms || 0));
       if (total + ms > available) {
@@ -313,23 +315,23 @@ async function runCommand(c, refs) {
         continue;
       }
       const days = Object.assign({}, t.timeSpentOnDay || {});
-      days[c.dia] = (days[c.dia] || 0) + ms;
+      days[c.day] = (days[c.day] || 0) + ms;
       await PluginAPI.updateTask(t.id, { timeSpentOnDay: days, timeSpent: (t.timeSpent || 0) + ms });
       total = total + ms;
     }
     const sourceDays = Object.assign({}, source.timeSpentOnDay || {});
-    sourceDays[c.dia] = Math.max(0, available - total);
+    sourceDays[c.day] = Math.max(0, available - total);
     await PluginAPI.updateTask(source.id, { timeSpentOnDay: sourceDays,
       timeSpent: Math.max(0, (source.timeSpent || 0) - total) });
     return Math.round(total / MS_MIN) + " min movidos";
   }
   if (c.op === "startFocus") {
-    // Start SP's own focus timer on a task: mode ("modo") "Pomodoro" (SP handles breaks and cycles)
+    // Start SP's own focus timer on a task: mode "Pomodoro" (SP handles breaks and cycles)
     // or "Countdown" (one block of N minutes, used for "flow")
     PluginAPI.dispatchAction({ type: "[Task] SetCurrentTask", id: c.taskId });
-    PluginAPI.dispatchAction({ type: "[FocusMode] Set Mode", mode: c.modo || "Pomodoro" });
+    PluginAPI.dispatchAction({ type: "[FocusMode] Set Mode", mode: c.mode || "Pomodoro" });
     PluginAPI.dispatchAction({ type: "[FocusMode] Show Overlay" });
-    PluginAPI.dispatchAction({ type: "[FocusMode] Start Session", duration: (c.minutos || 25) * MS_MIN });
+    PluginAPI.dispatchAction({ type: "[FocusMode] Start Session", duration: (c.minutes || 25) * MS_MIN });
     return "ok";
   }
   if (c.op === "stopFocus") {
@@ -343,7 +345,7 @@ async function runCommand(c, refs) {
     return "ok";
   }
   if (c.op === "updateTask") {
-    await PluginAPI.updateTask(c.taskId, c.cambios || {});
+    await PluginAPI.updateTask(c.taskId, c.changes || {});
     return "ok";
   }
   throw new Error("op desconocida: " + c.op);
@@ -363,12 +365,12 @@ async function checkCommands() {
       const refs = {};
       for (const c of commands) {
         try {
-          results.push({ op: c.op, title: c.title, ok: true, resultado: await runCommand(c, refs) });
+          results.push({ op: c.op, title: c.title, ok: true, result: await runCommand(c, refs) });
         } catch (e) {
           results.push({ op: c.op, title: c.title, ok: false, error: String(e && e.message ? e.message : e) });
         }
       }
-      await saveFile("sp_resultados.json", { ts: Date.now(), resultados: results });
+      await saveFile("sp_results.json", { ts: Date.now(), results: results });
       const okCount = results.filter((x) => x.ok).length;
       PluginAPI.showSnack({ msg: "Claude: " + okCount + "/" + results.length + " ✔", type: "SUCCESS" });
     }
@@ -390,6 +392,6 @@ if (PluginAPI.onUnload) {
 
 if (PluginAPI.onReady) {
   PluginAPI.onReady(() => {
-    writeState("inicio");
+    writeState("start");
   });
 }

@@ -1,6 +1,6 @@
 #!/bin/bash
-# Installs the vigilante guardian (run with: sudo bash instalar_guardian.sh)
-# Each step is printed. Undo with: sudo bash desinstalar_guardian.sh
+# Installs the vigilante guardian (run with: sudo bash install_guardian.sh)
+# Each step is printed. Undo with: sudo bash uninstall_guardian.sh
 set -e
 AQUI="$(cd "$(dirname "$0")" && pwd)"
 # The user who ran sudo (or the first argument)

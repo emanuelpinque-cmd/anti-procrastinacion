@@ -23,18 +23,18 @@ class Camera:
         # Classes keep open/close per sample so Meet can take the camera.
         self.keep_open = keep_open
         self.cap = None
-        self.device = camera_cfg.get("dispositivo", "/dev/video0")
-        self.width = camera_cfg.get("ancho", 640)
-        self.height = camera_cfg.get("alto", 360)
+        self.device = camera_cfg.get("device", "/dev/video0")
+        self.width = camera_cfg.get("width", 640)
+        self.height = camera_cfg.get("height", 360)
         # Frames thrown away after opening, while auto-exposure settles
-        self.discard_frames = camera_cfg.get("frames_descarte", 4)
-        self.covered_brightness = camera_cfg.get("brillo_tapada", 12)
-        self.covered_contrast = camera_cfg.get("contraste_tapada", 5)
-        self.frozen_diff = camera_cfg.get("diff_congelada", 0.4)
+        self.discard_frames = camera_cfg.get("discard_frames", 4)
+        self.covered_brightness = camera_cfg.get("covered_brightness", 12)
+        self.covered_contrast = camera_cfg.get("covered_contrast", 5)
+        self.frozen_diff = camera_cfg.get("frozen_diff", 0.4)
         self.previous_frame = None
         # Frame of the last Claude review: a big change against it triggers a new review
         self.reference = None
-        self.claude_width = camera_cfg.get("ancho_claude", 480)
+        self.claude_width = camera_cfg.get("claude_width", 480)
 
     def _open(self):
         cap = cv2.VideoCapture(self.device, cv2.CAP_V4L2)
@@ -51,7 +51,7 @@ class Camera:
             self.cap = None
 
     def capture(self):
-        """Grab one good frame. Returns (frame_bgr, None) or (None, "ocupada").
+        """Grab one good frame. Returns (frame_bgr, None) or (None, "busy").
 
         Persistent mode: keep the camera open and read the newest frame.
         Otherwise: open, grab, release.
@@ -61,7 +61,7 @@ class Camera:
                 self.cap = self._open()
                 if not self.cap.isOpened():
                     self.cap = None
-                    return None, "ocupada"
+                    return None, "busy"
                 # First frames are dark while auto-exposure settles
                 i = 0
                 while i < self.discard_frames:
@@ -72,11 +72,11 @@ class Camera:
             ok, frame = self.cap.read()
             if not ok or frame is None:
                 self.close()
-                return None, "ocupada"
+                return None, "busy"
             return frame, None
         cap = cv2.VideoCapture(self.device, cv2.CAP_V4L2)
         if not cap.isOpened():
-            return None, "ocupada"
+            return None, "busy"
         cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
@@ -92,23 +92,23 @@ class Camera:
         cap.release()
         if frame is None:
             # Opened but gave no image: usually another app holds the stream
-            return None, "ocupada"
+            return None, "busy"
         return frame, None
 
     def analyze(self, frame):
         """Pixel checks on one frame."""
-        res = {"tapada": False, "congelada": False}
+        res = {"covered": False, "frozen": False}
 
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         brightness = float(gray.mean())
         contrast = float(gray.std())
-        res["brillo"] = round(brightness, 1)
-        res["contraste"] = round(contrast, 1)
+        res["brightness"] = round(brightness, 1)
+        res["contrast"] = round(contrast, 1)
 
         # Covered or black: very dark AND almost no detail (a finger, tape, lens cap).
         # A dark room still has some contrast, so both conditions are required.
         if brightness < self.covered_brightness and contrast < self.covered_contrast:
-            res["tapada"] = True
+            res["covered"] = True
 
         # Frozen: a real sensor always has noise between two samples.
         # A virtual camera repeating the same image gives ~0 difference.
@@ -118,15 +118,15 @@ class Camera:
         # Normalize brightness/contrast: auto-exposure and the screen glow do not count,
         # only changes in shapes (moving, leaving, a phone in the hands).
         smooth = (smooth - smooth.mean()) / (smooth.std() + 1.0)
-        res["cambio_ref"] = None
+        res["reference_change"] = None
         if self.reference is not None:
-            res["cambio_ref"] = round(float(np.abs(smooth - self.reference).mean()), 3)
+            res["reference_change"] = round(float(np.abs(smooth - self.reference).mean()), 3)
         self.smooth = smooth
         if self.previous_frame is not None:
             diff = float(np.abs(small - self.previous_frame).mean())
             res["diff"] = round(diff, 2)
             if diff < self.frozen_diff:
-                res["congelada"] = True
+                res["frozen"] = True
         self.previous_frame = small
         return res
 
@@ -159,7 +159,7 @@ if __name__ == "__main__":
 
     cam = Camera({})
     # The first sample is the reference, like a Claude review.
-    # Move, grab the phone, leave... and look at cambio_ref (a persisted key) to choose disparadores.camara_umbral
+    # Move, grab the phone, leave... and look at reference_change to choose triggers.camera_threshold
     n = 10
     if len(sys.argv) > 1:
         n = int(sys.argv[1])

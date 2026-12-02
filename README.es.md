@@ -127,7 +127,7 @@ siempre decide Claude.
 
 Pensado para clases en Google Meet (o similar) dentro del navegador.
 
-- **Origen:** un horario semanal en `[[clases]]` del `config.toml` (día, inicio, fin, materia, descripción y un
+- **Origen:** un horario semanal en `[[lessons]]` del `config.toml` (día, inicio, fin, materia, descripción y un
   modelo de evaluación opcional por clase), o "empezar ya" desde la app / terminal
   (`--lesson "Materia A" --minutes 120`).
 - **Mientras corre:** chequeos de nivel 0 cada 3 s, revisiones de Claude, la cámara se abre y se cierra cada
@@ -153,9 +153,9 @@ descanso, uno largo de 15 cada 4), **flow de 20, 45 o 90 min**, u otro valor. Si
 app, te lo pregunta un popup.
 
 - En los bloques de foco te vigila. En los descansos no, y al terminar el descanso salta "VOLVÉ".
-- **Los descansos corren con el reloj de pared.** Pasado el límite (el descanso de SP, o `pausa_minutos` si
-  pausaste el timer), salta un popup "VOLVÉ" cada `recordar_cada_minutos`, cada vez más duro. Si la pausa supera
-  `max_pausa_minutos` (30), la sesión se cierra como **abandonada**.
+- **Los descansos corren con el reloj de pared.** Pasado el límite (el descanso de SP, o `pause_minutes` si
+  pausaste el timer), salta un popup "VOLVÉ" cada `remind_every_minutes`, cada vez más duro. Si la pausa supera
+  `max_pause_minutes` (30), la sesión se cierra como **abandonada**.
 - Claude conoce el plan ("pomodoro 2 de 4, quedan 12 min") y lo usa en los mensajes.
 - Al cumplir el plan: "¿Seguís?". Podés elegir otro plan o "Terminar por hoy", que lleva a la evaluación.
 - Si cortás antes, el reporte dice "plan NO cumplido: hizo X de Y min".
@@ -173,18 +173,18 @@ app, te lo pregunta un popup.
 
 Si la tarea tiene subtareas, la app registra el tiempo en una subtarea "General" (la crea si no existe). Al
 terminar, **Claude reparte esos minutos** entre las subtareas según lo que se vio en cada revisión, y los mueve
-en SP (comando `moverTiempo`). Lo que no encaja queda en "General". Las preguntas de la evaluación quedan
+en SP (comando `moveTime`). Lo que no encaja queda en "General". Las preguntas de la evaluación quedan
 etiquetadas por subtema.
 
 ### Mini evaluación
 
-Al terminar una sesión de estudio hay una mini evaluación (`preguntas = 3`) y un reporte. Si cancelás la sesión
+Al terminar una sesión de estudio hay una mini evaluación (`questions = 3`) y un reporte. Si cancelás la sesión
 antes, también queda registrado. La evaluación se activa o desactiva con el switch **"Evaluación al final"** de
 la app.
 
 ## Chequeos locales y detector de celular/persona
 
-**Nivel 0 (gratis, cada 3 s).** Las ventanas visibles se comparan con las listas de `[listas]` (apps y títulos
+**Nivel 0 (gratis, cada 3 s).** Las ventanas visibles se comparan con las listas de `[lists]` (apps y títulos
 permitidos y prohibidos, títulos de música, títulos sospechosos, apps que nunca se matan). A los píxeles de la
 cámara se les busca lente tapada (brillo y contraste), imagen congelada (cuadros casi idénticos) y cambios
 grandes respecto de la última revisión. Cámara tapada o congelada se trata como trampa.
@@ -214,7 +214,7 @@ Sobre las detecciones de YOLOX, una regresión logística decide "celular en uso
 respecto de la persona, si está dentro de su silueta, etc.
 
 - Se entrena con fotos etiquetadas (`models/dataset/`) y **con cada revisión de Claude**: Haiku responde
-  `celular_en_mano`, y esa respuesta etiqueta la foto que vio el detector y reentrena el filtro.
+  `phone_in_hand`, y esa respuesta etiqueta la foto que vio el detector y reentrena el filtro.
 - Las falsas alarmas quedan aprendidas.
 - Acierto honesto: 87–90% (la regla fija daba 72%).
 - **Sesión de fotos guiada:** botón 📸 en la app, o `uv run python -m vigilante.learning session`. Con popups te
@@ -236,32 +236,32 @@ objetivos personales). Responde con un veredicto JSON estructurado:
 
 | Campo | Significado |
 |---|---|
-| `veredicto` | `concentrado`, `musica`, `distraido`, `ausente`, `celular`, `trampa`, `dudoso` |
-| `confianza` | Confianza de 0 a 1 |
-| `pantalla_ve` / `camara_ve` | Qué ve en la pantalla / en la cámara |
-| `celular_en_mano` | Si hay un celular en uso (también etiqueta el filtro del detector) |
-| `explicacion` | El razonamiento |
-| `accion` | `ninguna`, `avisar` (popup), `cerrar_pestana`, `cerrar_ventana`, `matar` |
-| `mensaje` | El texto del popup |
-| `ventana_culpable` | Qué ventana es la culpable |
+| `verdict` | `focused`, `music`, `distracted`, `absent`, `phone`, `cheat`, `doubtful` |
+| `confidence` | Confianza de 0 a 1 |
+| `screen_sees` / `camera_sees` | Qué ve en la pantalla / en la cámara |
+| `phone_in_hand` | Si hay un celular en uso (también etiqueta el filtro del detector) |
+| `explanation` | El razonamiento |
+| `action` | `none`, `warn` (popup), `close_tab`, `close_window`, `kill` |
+| `message` | El texto del popup |
+| `culprit_window` | Qué ventana es la culpable |
 
 **Escalamiento Haiku → Sonnet.** Haiku hace la revisión de rutina. Sonnet revisa de nuevo, con la última
-palabra, si Haiku dice `dudoso`, tiene confianza menor a `confianza_minima` (0,7), ve una `trampa`, vendría un
+palabra, si Haiku dice `doubtful`, tiene confianza menor a `min_confidence` (0,7), ve una `cheat`, vendría un
 castigo fuerte (3ª falta o más) o el celular aparece solo en la foto de evidencia.
 
 **Seguridad.** Las llamadas usan `--tools ""` (Claude solo mira y responde, no puede ejecutar nada), no cargan
 `CLAUDE.md` ni los settings y corren en una carpeta vacía.
 
 **Música.** YouTube con música de fondo (nightcore incluido) está permitido. Que Claude te vea **eligiendo
-música** se tolera `tolerancia = 1` vez; desde la siguiente sale un popup de advertencia. La pestaña de música
-nunca se cierra, y el contador vuelve a 0 tras 15 minutos sin cambiar de canción (`[musica]`). Las pestañas con
-`titulos_musica` (nightcore, lyrics, playlist, mix, AMV, lofi...) no disparan revisiones al cambiar de canción;
+música** se tolera `tolerance = 1` vez; desde la siguiente sale un popup de advertencia. La pestaña de música
+nunca se cierra, y el contador vuelve a 0 tras 15 minutos sin cambiar de canción (`[music]`). Las pestañas con
+`music_titles` (nightcore, lyrics, playlist, mix, AMV, lofi...) no disparan revisiones al cambiar de canción;
 Claude las ve igual en las revisiones periódicas.
 
 **Ventanas aprobadas.** Si Claude ya vio una pestaña "sospechosa" (por ejemplo YouTube) y dijo "concentrado",
 esa pestaña no vuelve a disparar revisiones.
 
-**Modelos y effort** se definen por nivel en `[modelos]`. Medido: el effort casi no cambia nada en Haiku; en
+**Modelos y effort** se definen por nivel en `[models]`. Medido: el effort casi no cambia nada en Haiku; en
 Sonnet, `low` gasta un 35% menos de salida que el default.
 
 ## Confianza, gracia y castigo progresivo
@@ -275,7 +275,7 @@ En lugar de un "modo alerta" fijo, el vigilante lleva una **confianza** de 0 a 1
 Ejemplo: una falta → revisiones cada 2–4 min; con dos "concentrado" seguidos vuelve a lo normal.
 
 **Gracia.** Después de un castigo hay 40 s para cerrar lo que te marcó, sin nueva revisión ni nuevo castigo por
-lo mismo. Si a los 40 s sigue abierto, cuenta como falta nueva. Se configura en `[confianza]`.
+lo mismo. Si a los 40 s sigue abierto, cuenta como falta nueva. Se configura en `[trust]`.
 
 **Castigo progresivo:**
 
@@ -288,22 +288,22 @@ Además:
 - El contador de faltas baja 1 cada 15 minutos seguidos de concentración.
 - Chrome nunca se mata, porque Meet está ahí.
 - Antes del Ctrl+W se vuelve a leer el título. Si es Meet o algo de la lista blanca, no se cierra nada.
-- Las apps de `nunca_matar` (terminal, VS Code...) solo reciben el popup.
+- Las apps de `never_kill` (terminal, VS Code...) solo reciben el popup.
 
 ## Capturas de clase, síntesis y evaluación final
 
-- **Capturas.** Durante una clase se guarda una captura de pantalla cada 3 minutos (`diapositivas/`), que
+- **Capturas.** Durante una clase se guarda una captura de pantalla cada 3 minutos (`slides/`), que
   alimenta el resumen.
 - **Síntesis.** Cada 15 minutos Sonnet resume el tema y los puntos clave de la clase hasta ese momento. Claude lo
   usa como contexto en las revisiones siguientes.
 - **Evaluación final.** Al terminar, Sonnet arma una evaluación (opción múltiple y respuestas escritas) a partir
   del tema y de las distracciones típicas de la sesión, una ventana te hace las preguntas y Sonnet corrige las
   respuestas. La nota y sus comentarios van al reporte.
-- **Reporte.** `reporte.md` tiene la línea de tiempo, el porcentaje de concentración, los castigos, el tema, el
+- **Reporte.** `report.md` tiene la línea de tiempo, el porcentaje de concentración, los castigos, el tema, el
   resultado de la evaluación y la auditoría.
-- **Capturas guardadas.** Con `guardar_capturas = true` (`[general]`), la captura de pantalla y la foto de la
-  cámara de cada revisión quedan en `sesiones/<sesión>/capturas/` y el reporte las enlaza (🖥 / 📷). También
-  quedan `vigilante.log`, `eventos.jsonl` y `estadisticas.json`. Con `false`, la foto se borra después de
+- **Capturas guardadas.** Con `save_captures = true` (`[general]`), la captura de pantalla y la foto de la
+  cámara de cada revisión quedan en `sessions/<session>/captures/` y el reporte las enlaza (🖥 / 📷). También
+  quedan `vigilante.log`, `events.jsonl` y `stats.json`. Con `false`, la foto se borra después de
   analizarla.
 
 ## Auditoría al final de la sesión
@@ -312,12 +312,12 @@ Al terminar cada sesión, un modelo grande revisa todo: **Opus** si el switch "c
 **Sonnet** si no. Se activa o desactiva con "Auditoría al final".
 
 - **Recibe:** la línea de tiempo (cada revisión, su motivo, qué dijo Haiku y si Sonnet lo corrigió,
-  `celular_en_mano`, castigos, disparos locales), **las fotos con las que se etiquetó el filtro de celular**
+  `phone_in_hand`, castigos, disparos locales), **las fotos con las que se etiquetó el filtro de celular**
   (incluidas las de evidencia, para re-verificarlas a ojo) y los parámetros actuales.
 - **Corrige etiquetas** mal puestas (por ejemplo, "era la lapicera, no un celular") y reentrena el filtro.
 - **Ajusta parámetros**, solo de una lista permitida y dentro de límites seguros: umbrales del detector,
-  confianza, gracia, intervalos. Los ajustes se guardan aparte, en `~/.local/state/vigilante/ajustes.json`, con
-  historial en `ajustes_historial.jsonl`. **Para deshacerlos todos, se borra `ajustes.json`.**
+  confianza, gracia, intervalos. Los ajustes se guardan aparte, en `~/.local/state/vigilante/adjustments.json`, con
+  historial en `adjustments_history.jsonl`. **Para deshacerlos todos, se borra `adjustments.json`.**
 - Problemas y recomendaciones quedan en la sección "Auditoría" del reporte.
 - Costo medido con Sonnet: ~4.000 tokens de entrada y ~4.000 de salida por sesión. Con Opus es más caro.
 
@@ -338,14 +338,14 @@ iniciar sesión, y es local: sin cámara ni Claude. Consume ~0,1% de CPU y ~16 M
     ausente).
 - Además lista los momentos de ocio y de tiempo muerto de 5 min o más, con **qué venía antes**, para ver los
   patrones.
-- **Ventanas desconocidas → Haiku.** Unas pocas veces por día (`clasificar_cada_horas = 4`) y al cerrar el día,
+- **Ventanas desconocidas → Haiku.** Unas pocas veces por día (`classify_every_hours = 4`) y al cerrar el día,
   si un sitio o una app que no está en ninguna lista suma **10+ min**, Haiku decide si es estudio, ocio, música
   u otro. Recibe **solo texto**: títulos de ventana y tus materias, nada de capturas.
   - Guarda la respuesta y un patrón general (por ejemplo, `chess.com → ocio`) en
-    `~/.local/share/vigilante/bitacora/clasificaciones.json`, así no vuelve a preguntar.
-  - Costo: ~2.000 tokens por tanda, y solo si hay algo nuevo. Queda anotado en `consumo.jsonl`.
-- Se configura en `[bitacora]` (listas de estudio y ocio, umbrales).
-- **Servicio:** `systemctl --user status vigilante-bitacora`. La unidad está en `instalar/`.
+    `~/.local/share/vigilante/activity_log/classifications.json`, así no vuelve a preguntar.
+  - Costo: ~2.000 tokens por tanda, y solo si hay algo nuevo. Queda anotado en `usage.jsonl`.
+- Se configura en `[activity_log]` (listas de estudio y ocio, umbrales).
+- **Servicio:** `systemctl --user status vigilante-bitacora`. La unidad está en `install/`.
 
 ### Panel "Mi día"
 
@@ -370,7 +370,7 @@ la versión en texto.
 Objetivo de minutos de **estudio verificado** por día. Solo cuenta lo que el vigilante vio estudiando, en
 sesiones o clases. Lo corre la bitácora, que está siempre prendida.
 
-- Entre `hora_inicio` y `hora_limite`, si vas atrasado respecto del ritmo y no estás en una sesión, **te molesta
+- Entre `start_time` y `deadline_time`, si vas atrasado respecto del ritmo y no estás en una sesión, **te molesta
   con popups**. Se vuelven más seguidos y más duros cerca del límite, y más si estás en ocio. El popup abre la
   app.
 - A la hora límite se cierra el día: lo que faltó pasa como **deuda +25%** al día siguiente. Si cumplís, suma
@@ -380,12 +380,12 @@ sesiones o clases. Lo corre la bitácora, que está siempre prendida.
     avance verificado de cada una;
   - los popups te sugieren la más atrasada;
   - la deuda aparece en SP como tarea **"Deuda de estudio: N min"** para el día siguiente;
-  - con `objetivo_desde_sp = true`, el objetivo es la suma de las estimaciones de esas tareas (entre el mínimo
+  - con `target_from_sp = true`, el objetivo es la suma de las estimaciones de esas tareas (entre el mínimo
     del config y el doble).
 - **Si la PC estaba apagada:** si apagaste la PC antes del cierre del día (22:00), al prenderla se cierran todos
   los días pendientes con el estudio verificado de cada uno: apagar la PC no esquiva la deuda.
 - **Ver el plan:** la línea de arriba de la app, el botón 📊 Mi día, o `uv run python -m vigilante.daily_plan`.
-- Se configura en `[plan_diario]` y `[plan_diario.objetivo_min]` (minutos por día de la semana).
+- Se configura en `[daily_plan]` y `[daily_plan.target_min]` (minutos por día de la semana).
 
 ## Evaluación periódica de Claude
 
@@ -405,17 +405,17 @@ Productivity, porque los podés modificar.
 - Arranca cuando hay al menos 3 días de plan cerrados, y solo mira días desde que empezó el plan.
 - **Si la PC está apagada a la hora de la evaluación, corre apenas la prendas** (a cualquier hora) y avisa que
   fue atrasada.
-- Los resultados quedan en `~/.local/share/vigilante/evaluaciones/` (`.md` y `.json`) y te llegan con un popup.
+- Los resultados quedan en `~/.local/share/vigilante/evaluations/` (`.md` y `.json`) y te llegan con un popup.
   Para correrla a mano: `uv run python -m vigilante.periodic_evaluation`.
 - Probada con trampas simuladas en SP y en la config: las detectó todas y citó la evidencia.
-- Se configura en `[evaluacion_periodica]` (`activa`, `cada_dias`, `hora`).
+- Se configura en `[periodic_evaluation]` (`enabled`, `every_days`, `time`).
 
 ## Guardián root y la idea del compromiso
 
-`instalar/instalar_guardian.sh` (con sudo) instala un servicio de sistema que mantiene viva la bitácora. Si la
+`install/install_guardian.sh` (con sudo) instala un servicio de sistema que mantiene viva la bitácora. Si la
 frenás, la deshabilitás o la enmascarás, la vuelve a levantar en ~20 s y lo anota como **TRAMPA** en
 `/var/log/vigilante/guardian.log`. Frenar el guardián pide la contraseña de administrador. Para desinstalar:
-`sudo bash instalar/desinstalar_guardian.sh`.
+`sudo bash install/uninstall_guardian.sh`.
 
 **La idea del compromiso.** Todo esto solo sirve como mecanismo de compromiso si no lo podés deshacer por
 capricho. Para eso, **la contraseña de root tendría que tenerla otra persona**. Si no hay nadie, una segunda
@@ -442,7 +442,7 @@ confianza**, el plan, la última revisión, lo que ve el detector local y un bot
 clics y queda registrado. Si cerrás la ventana, el vigilante sigue corriendo.
 
 Otros controles: los switches **"Evaluación al final"**, **"Auditoría al final"** y **"con Opus"** (se guardan en
-`~/.local/state/vigilante/preferencias.json`), el botón 📊 Mi día y la sesión de fotos guiada 📸 para el filtro
+`~/.local/state/vigilante/preferences.json`), el botón 📊 Mi día y la sesión de fotos guiada 📸 para el filtro
 de celular. La app no muestra cuándo es la próxima revisión.
 
 Archivos: `vigilante/app.py`, `~/.local/share/applications/vigilante.desktop` e ícono en
@@ -451,11 +451,11 @@ Archivos: `vigilante/app.py`, `~/.local/share/applications/vigilante.desktop` e 
 ## Integración con Super Productivity
 
 El plugin **Vigilante bridge** (`superproductivity-plugin/`) escribe en
-`~/.local/state/vigilante/superproductivity.json` la tarea en curso y el estado del modo foco: `sesion`,
-`pausa`, `descanso` o `inactivo`. No manda nada a internet.
+`~/.local/state/vigilante/superproductivity.json` la tarea en curso y el estado del modo foco: `session`,
+`pause`, `break` o `idle`. No manda nada a internet.
 
 - **Cuándo vigila:** si le das play a una tarea con la etiqueta `estudio`, o si arrancás el modo foco de SP con
-  cualquier tarea. Con `solo_etiquetas = ["estudio"]` solo vigila las tareas con esa etiqueta.
+  cualquier tarea. Con `only_tags = ["estudio"]` solo vigila las tareas con esa etiqueta.
 - **Descansos y pausas:** no vigila. Pasado el límite salta un popup "VOLVÉ" (ver
   [Sesiones de estudio](#sesiones-de-estudio)).
 
@@ -477,18 +477,18 @@ queda cargada y responde comandos (desde la 0.6.1 se apaga sola al descargarse).
 
 ### Canal de comandos (para que Claude organice tus tareas)
 
-El plugin lee `~/.local/state/vigilante/sp_comandos.json` cada 5 s y ejecuta los comandos con la API oficial:
+El plugin lee `~/.local/state/vigilante/sp_commands.json` cada 5 s y ejecuta los comandos con la API oficial:
 
 | Comando | Qué hace |
 |---|---|
 | `addTag` | Crea una etiqueta |
 | `addProject` | Crea un proyecto |
-| `addTask` | Crea una tarea, con proyecto, etiquetas, `padre` para subtareas, `dueDay` y estimación |
+| `addTask` | Crea una tarea, con proyecto, etiquetas, `parent` para subtareas, `dueDay` y estimación |
 | `updateTask` | Cambia una tarea |
 | `startTask` | Le da play a una tarea |
-| `moverTiempo` | Mueve minutos registrados de un día de una tarea a otras (`desde`, `dia`, `hacia`) |
+| `moveTime` | Mueve minutos registrados de un día de una tarea a otras (`from_task`, `day`, `to`) |
 | `startFocus` / `stopFocus` | Pensados para el timer de foco, pero SP 19.3 no permite esas acciones a los plugins |
-| `exportar` | Escribe todas las tareas en `sp_export.json` |
+| `export` | Escribe todas las tareas en `sp_export.json` |
 
 ```bash
 uv run python -m vigilante.sp_cmd export                  # ver tareas, proyectos y etiquetas
@@ -514,16 +514,16 @@ cantidad de llamadas a Claude y su tamaño:
   disparadores (ventana nueva, cambio de cámara, celular visto, silla vacía) adelantan una revisión; sin ellos,
   las revisiones son raras (7–12 min).
 - **Salteo por hash de pantalla.** A cada captura se le calcula un hash perceptual (dHash). Si la pantalla no
-  cambió (distancia <= `hash_distancia`) y el detector te ve en la silla sin celular, se saltea la revisión
-  (`saltear_revisiones`, con un máximo de `max_salteos_seguidos` salteos seguidos para que Haiku igual vea la
+  cambió (distancia <= `hash_distance`) y el detector te ve en la silla sin celular, se saltea la revisión
+  (`skip_reviews`, con un máximo de `max_consecutive_skips` salteos seguidos para que Haiku igual vea la
   cámara).
 - **Modelo barato primero.** Haiku hace las revisiones de rutina; Sonnet solo interviene ante duda, baja
   confianza, trampas o castigos fuertes.
-- **Configuración de effort.** `[modelos]` tiene un effort por nivel (`effort_rutina`, `effort_escalamiento`,
-  `effort_sintesis`...). La síntesis va en `low`, el escalamiento en `medium` (tiene la última palabra sobre los
+- **Configuración de effort.** `[models]` tiene un effort por nivel (`effort_routine`, `effort_escalation`,
+  `effort_synthesis`...). La síntesis va en `low`, el escalamiento en `medium` (tiene la última palabra sobre los
   castigos, no bajarlo de ahí).
 - **Llamadas livianas.** Sin `CLAUDE.md`, sin MCP, con system prompt propio y `--tools ""`: ~1k tokens de
-  sobrecarga en vez de ~9,5k por llamada. La imagen de la cámara se achica (`ancho_claude`, 480 px por defecto).
+  sobrecarga en vez de ~9,5k por llamada. La imagen de la cámara se achica (`claude_width`, 480 px por defecto).
 - **Solo texto cuando se puede.** El clasificador de la bitácora y la evaluación periódica no mandan imágenes.
 
 Consumo medido (2026-11-30):
@@ -541,7 +541,7 @@ Consumo medido (2026-11-30):
 - **Todo queda en tu máquina, salvo las llamadas a Claude.** El detector, la bitácora, el plan diario, el panel
   y el guardián son locales.
 - La foto de la cámara se borra apenas se analiza; solo se guarda el veredicto (salvo que pongas
-  `guardar_capturas = true`).
+  `save_captures = true`).
 - La bitácora registra **si** usás teclado o mouse, nunca qué teclas.
 - El clasificador de ventanas desconocidas le manda a Claude **solo texto** (títulos y materias).
 - Las llamadas a Claude no cargan `CLAUDE.md` ni los settings, y `--tools ""` hace que Claude solo mire y
@@ -576,13 +576,13 @@ cd ~/Projects/anti-procrastinacion
 uv sync
 ```
 
-1. **App, ícono y bitácora** (sin sudo): `bash instalar/instalar_app.sh`. Instala la entrada del menú y el
+1. **App, ícono y bitácora** (sin sudo): `bash install/install_app.sh`. Instala la entrada del menú y el
    ícono, y habilita el servicio de usuario `vigilante-bitacora`. Para desactivar el servicio:
    `systemctl --user disable --now vigilante-bitacora`.
 2. **Modelo del detector:** ver [Requisitos](#requisitos).
 3. **Plugin de Super Productivity:** ver [Instalar el plugin](#instalar-el-plugin).
-4. **Guardián** (con sudo): `sudo bash instalar/instalar_guardian.sh`. Para desinstalarlo:
-   `sudo bash instalar/desinstalar_guardian.sh`.
+4. **Guardián** (con sudo): `sudo bash install/install_guardian.sh`. Para desinstalarlo:
+   `sudo bash install/uninstall_guardian.sh`.
 5. **Datos personales** (nombre, objetivos, fechas): en `config.local.toml`.
 
 ## Configuración
@@ -591,29 +591,29 @@ Todo está en `config.toml`. Los valores personales van en **`config.local.toml`
 **pisa a `config.toml` sección por sección**. Si existe `/etc/anti-procrastinacion/config.toml`, se usa ese como
 base (la idea es que sea un archivo editable solo por root; ver [Pendiente](#pendiente)).
 
-Los nombres de secciones y claves están en español (son un formato de datos); acá va qué significa cada una:
+Los nombres de secciones y claves están en inglés. Los nombres viejos en español (`[listas]`, `apps_permitidas`, ...) todavía se leen automáticamente por la capa de compatibilidad (`vigilante/compat.py`), y los archivos de config y de datos viejos nunca se modifican. Acá va qué configura cada sección:
 
 | Sección | Qué configura |
 |---|---|
-| `[general]` | **`language = "en" \| "es"`**: idioma de popups, app, reportes y prompts que se le mandan a Claude (por defecto `en`). `carpeta_sesiones`, `tick_segundos` (período del nivel 0), `saltear_revisiones` / `max_salteos_seguidos`, `auditoria` (auditoría final), `guardar_capturas` |
-| `[[clases]]` | Horario semanal: `dia`, `inicio`, `fin`, `materia`, `descripcion`, `modelo_evaluacion` opcional |
-| `[listas]` | `apps_permitidas`, `titulos_permitidos`, `apps_prohibidas`, `titulos_prohibidos`, `titulos_musica`, `titulos_sospechosos`, `nunca_matar` (apps que solo reciben popup) |
-| `[modelos]` | Modelo por nivel (`rutina`, `escalamiento`, `sintesis`, `evaluacion`, `auditoria`, `auditoria_opus`, `evaluacion_periodica`), `effort_*` de cada uno, `timeout_segundos` |
-| `[intervalos]` | Rangos de revisión (`revision_min/max/tope`, `alerta_min/max`), períodos de síntesis y de captura, `adelanto_sospecha` |
-| `[disparadores]` | `activos`, `espera_segundos`, `min_entre_segundos`, `ventana_nueva`, `camara_umbral` |
-| `[detector]` | YOLOX: `activo`, `umbral_minimo`, `umbral_celular`, `umbral_prob`, `muestras_celular`, `segundos_ausente`, `ignorar_minutos` |
-| `[confianza]` | `baja_falta` (-0,5), `recupera` (+0,25), `gracia_segundos` (40) |
-| `[umbrales]` | `confianza_minima` (por debajo, escala a Sonnet), `hash_distancia` (distancia dHash para "pantalla sin cambios") |
-| `[camara]` | Dispositivo, resolución, `ancho_claude`, umbrales de tapada/congelada, períodos de muestreo, cámara abierta en estudio |
-| `[musica]` | `tolerancia`, `olvido_minutos` |
-| `[castigos]` | `reset_minutos` (el contador de faltas baja cada N minutos concentrado), `sonido` |
-| `[personal]` | `quien`, `objetivos`, `proximas_fechas`, `debilidades`: Claude los usa para los mensajes disuasivos |
-| `[superproductivity]` | `activo`, `etiquetas_estudio`, `proyectos_estudio`, `solo_etiquetas`, `solo_proyectos`, límites de descanso y pausa, `evaluacion`, `preguntas` |
-| `[plan]` | `pomodoro_minutos`, `descanso_minutos`, `descanso_largo_minutos` |
-| `[plan_diario]` | Plan diario: `desde`, `hora_inicio`, `hora_limite`, `tolerancia_ritmo`, `recordar_cada_min`, `interes`, `deuda_en_sp`, `objetivo_desde_sp`, `deuda_maxima_min`; `[plan_diario.objetivo_min]` = minutos por día de la semana |
-| `[evaluacion_periodica]` | `activa`, `cada_dias`, `hora` |
-| `[bitacora]` | `ausente_s`, `muerto_ventana_s`, `muerto_cambios`, `clasificar_cada_horas`, `clasificar_minimo_min`, listas de apps y títulos de estudio y ocio |
-| `[reportes]`, `[telegram]` | Nombre del reporte; Telegram es un lugar reservado (ver [Pendiente](#pendiente)) |
+| `[general]` | **`language = "en" \| "es"`**: idioma de popups, app, reportes y prompts que se le mandan a Claude (por defecto `en`). `sessions_folder`, `tick_seconds` (período del nivel 0), `skip_reviews` / `max_consecutive_skips`, `audit` (auditoría final), `save_captures` |
+| `[[lessons]]` | Horario semanal: `day`, `start`, `end`, `subject`, `description`, `quiz_model` opcional |
+| `[lists]` | `allowed_apps`, `allowed_titles`, `forbidden_apps`, `forbidden_titles`, `music_titles`, `suspicious_titles`, `never_kill` (apps que solo reciben popup) |
+| `[models]` | Modelo por nivel (`routine`, `escalation`, `synthesis`, `quiz`, `audit`, `audit_opus`, `periodic_evaluation`), `effort_*` de cada uno, `timeout_seconds` |
+| `[intervals]` | Rangos de revisión (`review_min/max/cap`, `alert_min/max`), períodos de síntesis y de captura, `suspicion_advance` |
+| `[triggers]` | `enabled`, `wait_seconds`, `min_between_seconds`, `new_window`, `camera_threshold` |
+| `[detector]` | YOLOX: `enabled`, `min_threshold`, `phone_threshold`, `prob_threshold`, `phone_samples`, `absent_seconds`, `ignore_minutes` |
+| `[trust]` | `drop_per_miss` (-0,5), `recovery` (+0,25), `grace_seconds` (40) |
+| `[thresholds]` | `min_confidence` (por debajo, escala a Sonnet), `hash_distance` (distancia dHash para "pantalla sin cambios") |
+| `[camera]` | Dispositivo, resolución, `claude_width`, umbrales de tapada/congelada, períodos de muestreo, cámara abierta en estudio |
+| `[music]` | `tolerance`, `forget_minutes` |
+| `[punishments]` | `reset_minutes` (el contador de faltas baja cada N minutos concentrado), `sound` |
+| `[personal]` | `who`, `goals`, `next_dates`, `weaknesses`: Claude los usa para los mensajes disuasivos |
+| `[superproductivity]` | `enabled`, `study_tags`, `study_projects`, `only_tags`, `only_projects`, límites de descanso y pausa, `quiz`, `questions` |
+| `[plan]` | `pomodoro_minutes`, `break_minutes`, `long_break_minutes` |
+| `[daily_plan]` | Plan diario: `since`, `start_time`, `deadline_time`, `pace_tolerance`, `remind_every_min`, `interest`, `debt_in_sp`, `target_from_sp`, `max_debt_min`; `[daily_plan.target_min]` = minutos por día de la semana |
+| `[periodic_evaluation]` | `enabled`, `every_days`, `time` |
+| `[activity_log]` | `absent_s`, `dead_window_s`, `dead_changes`, `classify_every_hours`, `classify_min_min`, listas de apps y títulos de estudio y ocio |
+| `[reports]`, `[telegram]` | Nombre del reporte; Telegram es un lugar reservado (ver [Pendiente](#pendiente)) |
 
 Ejemplo de `config.local.toml`:
 
@@ -622,10 +622,10 @@ Ejemplo de `config.local.toml`:
 language = "es"
 
 [personal]
-quien = "estudiante universitario"
-objetivos = ["aprobar las materias del cuatrimestre"]
-proximas_fechas = ["parcial de Materia A: 2027-04-15"]
-debilidades = ["YouTube", "el celular"]
+who = "estudiante universitario"
+goals = ["aprobar las materias del cuatrimestre"]
+next_dates = ["parcial de Materia A: 2027-04-15"]
+weaknesses = ["YouTube", "el celular"]
 ```
 
 **Calibrar la cámara:** `uv run python -m vigilante.camera 20`. La primera muestra es la referencia; moverte o
@@ -641,7 +641,7 @@ uv run python -m vigilante --test --minutes 8           # más larga (para ver s
 uv run python -m vigilante                              # modo real: horario + sesiones de Super Productivity
 uv run python -m vigilante --sp-only                    # solo sesiones de foco de Super Productivity
 uv run python -m vigilante --lesson "Materia A" --minutes 120   # clase virtual ya (lo que usa la app)
-uv run python -m vigilante --sp-only --once --plan '{"tipo":"pomodoro","cantidad":2}'
+uv run python -m vigilante --sp-only --once --plan '{"type":"pomodoro","count":2}'
 ```
 
 Los flags viejos en español (`--minutos`, `--castigos`, `--solo-sp`, `--sin-castigos`, `--clase`,
@@ -666,15 +666,15 @@ Los verbos viejos en español (`registrar`, `hoy`, `resumen`, `clasificar`, `imp
 
 ### Salida de cada sesión
 
-Cada sesión queda en una carpeta `sesiones/<fecha>_<materia>/`:
+Cada sesión queda en una carpeta `sessions/<fecha>_<materia>/`:
 
 | Archivo | Qué tiene |
 |---|---|
-| `reporte.md` | El reporte de la clase o sesión |
-| `eventos.jsonl` | Todo lo que pasó |
-| `diapositivas/` | Capturas de la clase |
-| `capturas/` | Pantalla + cámara de cada revisión (si `guardar_capturas = true`) |
-| `estadisticas.json` | Consumo y contadores |
+| `report.md` | El reporte de la clase o sesión |
+| `events.jsonl` | Todo lo que pasó |
+| `slides/` | Capturas de la clase |
+| `captures/` | Pantalla + cámara de cada revisión (si `save_captures = true`) |
+| `stats.json` | Consumo y contadores |
 | `vigilante.log` | Log |
 
 ## Estructura del proyecto
@@ -708,7 +708,7 @@ anti-procrastinacion/
 │   ├── config.py                # carga de la config (config.toml + config.local.toml)
 │   └── i18n.py                  # elección de idioma (en / es)
 ├── superproductivity-plugin/    # plugin "Vigilante bridge" (manifest.json, plugin.js, icon.svg)
-├── instalar/                    # scripts de instalación, unidades systemd, guardián, entrada de menú, ícono
+├── install/                    # scripts de instalación, unidades systemd, guardián, entrada de menú, ícono
 └── models/                      # yolox_s.onnx, dataset etiquetado, filtro aprendido (fuera de git)
 ```
 
@@ -716,14 +716,16 @@ anti-procrastinacion/
 
 | Qué | Dónde |
 |---|---|
-| Sesiones (reportes, eventos, capturas) | `sesiones/` en el proyecto (fuera de git) |
+| Sesiones (reportes, eventos, capturas) | `sessions/` en el proyecto (fuera de git) |
 | Estado en vivo, preferencias, ajustes, canal con SP | `~/.local/state/vigilante/` |
-| Bitácora (`bitacora/crudo/` muestras, se borran a los 7 días; `bitacora/dias/` resúmenes diarios, se conservan) | `~/.local/share/vigilante/bitacora/` |
-| Historial del plan diario, config del plan, panel | `~/.local/share/vigilante/` (`plan_diario.json`, `plan_config.json`, `panel.html`) |
-| Evaluaciones de Claude y fotos diarias de SP / config | `~/.local/share/vigilante/evaluaciones/`, `~/.local/share/vigilante/fotos/` |
+| Bitácora (`activity_log/raw/` muestras, se borran a los 7 días; `activity_log/days/` resúmenes diarios, se conservan) | `~/.local/share/vigilante/activity_log/` |
+| Historial del plan diario, config del plan, panel | `~/.local/share/vigilante/` (`daily_plan.json`, `plan_config.json`, `panel.html`) |
+| Evaluaciones de Claude y fotos diarias de SP / config | `~/.local/share/vigilante/evaluations/`, `~/.local/share/vigilante/snapshots/` |
 | Modelo del detector, dataset, filtro aprendido | `models/` en el proyecto (fuera de git) |
 | Log del guardián | `/var/log/vigilante/guardian.log` |
 | Config personal | `config.local.toml` (fuera de git) |
+
+Los nombres de archivos, carpetas y claves son en inglés desde la migración. Los archivos viejos con nombres en español (`plan_diario.json`, `ajustes.json`, `sesiones/`...) todavía se leen automáticamente (capa de compatibilidad, `vigilante/compat.py`), y los archivos de datos viejos nunca se modifican, se renombran ni se borran.
 
 ## Pendiente
 

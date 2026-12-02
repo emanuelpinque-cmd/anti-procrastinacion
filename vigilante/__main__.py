@@ -21,6 +21,7 @@ import signal
 import subprocess
 import time
 
+from . import compat
 from . import config as cfgmod
 from . import screen
 from . import plan as planmod
@@ -40,22 +41,32 @@ from .i18n import tr
 
 log = logging.getLogger("vigilante")
 
-# NOTE: kwargs of session.add_event(...) are persisted JSON keys (eventos.jsonl): they stay in Spanish.
+# NOTE: kwargs of session.add_event(...) are persisted JSON keys (events.jsonl): English names (compat.KEYS).
 # Set by SIGTERM/SIGINT (the app's "Detener" button): finish the session cleanly
-STOP = {"pedido": False}
-STATE_FILE = os.path.expanduser("~/.local/state/vigilante/estado_vigilante.json")
+STOP = {"requested": False}
+STATE_FILE = os.path.expanduser("~/.local/state/vigilante/watcher_state.json")
+# Old name, still written: the root guardian reads it (compat.legacy_watcher_state)
+LEGACY_STATE_FILE = os.path.expanduser("~/.local/state/vigilante/estado_vigilante.json")
+
+
+def label(field, value):
+    """Persisted English code -> text shown to the user (Spanish: the old word, English: the code)."""
+    for old, new in compat.VALUES[field].items():
+        if new == value:
+            return tr(old, value)
+    return value
 
 
 def _request_stop(signum, frame):
-    STOP["pedido"] = True
+    STOP["requested"] = True
 
 
 def preference(key, default):
     """Settings chosen in the app (e.g. the evaluation switch)."""
     try:
-        with open(os.path.join(os.path.dirname(STATE_FILE), "preferencias.json")) as f:
-            return json.load(f).get(key, default)
-    except (OSError, json.JSONDecodeError):
+        data = compat.read_json(os.path.join(os.path.dirname(STATE_FILE), "preferences.json"), {})
+        return data.get(key, default)
+    except (OSError, AttributeError):
         return default
 
 
@@ -68,6 +79,13 @@ def write_state(data):
     with open(tmp, "w") as f:
         json.dump(data, f, ensure_ascii=False)
     os.rename(tmp, STATE_FILE)
+    # Minimal legacy copy for the root guardian (Spanish keys and values)
+    legacy = compat.legacy_watcher_state(data)
+    legacy["ts"] = data["ts"]
+    tmp = LEGACY_STATE_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(legacy, f, ensure_ascii=False)
+    os.rename(tmp, LEGACY_STATE_FILE)
 
 
 class Watcher:
@@ -76,8 +94,8 @@ class Watcher:
         self.lesson = lesson
         self.test_mode = test_mode
         self.end_time = cfgmod.lesson_end(lesson)
-        # "horario" (class from the schedule / test) or "superproductivity" (study session)
-        self.origin = lesson.get("origen", "horario")
+        # "schedule" (class from the schedule / test) or "superproductivity" (study session)
+        self.origin = lesson.get("origin", "schedule")
         self.paused = False
         self.sp_end = ""
         self.last_reminder = 0.0  # last "back to work" popup
@@ -90,7 +108,7 @@ class Watcher:
         self.music_seen = 0          # times seen choosing music on YouTube
         self.last_music = 0.0
 
-        base = cfg["general"]["carpeta_sesiones"]
+        base = cfg["general"]["sessions_folder"]
         if not os.path.isabs(base):
             base = os.path.join(cfgmod.ROOT, base)
         self.base_folder = base
@@ -100,17 +118,17 @@ class Watcher:
         self.actions = Actions(cfg, real_punishments)
         self.punishments = Punishments(cfg, self.actions, self.session)
         self.camera = None
-        if cfg["camara"].get("habilitada", True):
+        if cfg["camera"].get("enabled", True):
             # Study sessions: camera kept open (samples every few seconds, no LED blinking).
             # Classes: open/close per sample so Meet can take it.
-            keep_open = cfg["camara"].get("mantener_abierta_estudio", True) \
-                and lesson.get("origen") == "superproductivity"
-            self.camera = Camera(cfg["camara"], keep_open)
+            keep_open = cfg["camera"].get("keep_open_study", True) \
+                and lesson.get("origin") == "superproductivity"
+            self.camera = Camera(cfg["camera"], keep_open)
         # Local object detector (phone / person): only a trigger, Claude decides
         self.detector = None
         dcfg = cfg.get("detector", {})
-        if self.camera is not None and dcfg.get("activo", True) and os.path.exists(default_model_path()):
-            self.detector = Detector(default_model_path(), dcfg.get("umbral_minimo", 0.15))
+        if self.camera is not None and dcfg.get("enabled", True) and os.path.exists(default_model_path()):
+            self.detector = Detector(default_model_path(), dcfg.get("min_threshold", 0.15))
         # Learned phone filter (self-learning with Claude's labels)
         self.phone_filter = learning.PhoneFilter()
         self.phone_streak = 0          # consecutive samples with a phone
@@ -124,9 +142,9 @@ class Watcher:
         self.trigger_photo = None        # (frame, time) where the detector saw the phone: evidence for Claude
 
         # Intervals (test mode uses short ones so we see several reviews in 5 min)
-        iv = cfg["intervalos"]
-        self.range_min = iv["revision_min"]
-        self.range_max = iv["revision_max"]
+        iv = cfg["intervals"]
+        self.range_min = iv["review_min"]
+        self.range_max = iv["review_max"]
         if test_mode:
             # Shorter safety range in tests, but long enough to see the triggers working
             self.range_min = 60
@@ -135,7 +153,7 @@ class Watcher:
         self.streak = 0                 # consecutive "concentrado"
         self.alert_until = 0.0        # (kept for compatibility, no longer used for intervals)
         # Trust 0..1: drops with each fault, recovers with each "concentrado".
-        # The review interval goes from alerta_min/max (trust 0) to revision_min/max (trust 1).
+        # The review interval goes from alert_min/max (trust 0) to review_min/max (trust 1).
         self.confidence = 1.0
         self.grace_until = 0.0        # after a punishment: time to close it, no new review/punishment
         self.last_punished = ""     # title of the last punished window (same incident = not punished twice)
@@ -179,17 +197,17 @@ class Watcher:
         self.captures = []             # saved class captures (paths)
         self.captures_synthesized = 0 # how many the last summary already saw
         self.capture_hash = None
-        iv = cfg["intervalos"]
-        self.capture_every = iv["captura_diapositivas_minutos"] * 60
-        self.synthesis_every = iv["sintesis_minutos"] * 60
+        iv = cfg["intervals"]
+        self.capture_every = iv["slide_capture_minutes"] * 60
+        self.synthesis_every = iv["synthesis_minutes"] * 60
         if test_mode:
             self.capture_every = 45
             self.synthesis_every = 120
         self.last_synthesis = time.time()
 
         # Stats for the report
-        self.stats = {"llamadas": {}, "tokens_in": 0, "tokens_out": 0, "revisiones": 0,
-                      "salteos": 0, "fallas": 0, "veredictos": {}, "trampas": 0, "motivos": {}}
+        self.stats = {"calls": {}, "tokens_in": 0, "tokens_out": 0, "reviews": 0,
+                      "skips": 0, "failures": 0, "verdicts": {}, "cheats": 0, "reasons": {}}
 
     # ------------------------------------------------------------------ helpers
     def local_note(self, text):
@@ -197,11 +215,11 @@ class Watcher:
         self.local_events.append(time_of_day + " " + text)
 
     def bring_forward(self, reason):
-        """Trigger: bring the next review forward (never closer than min_entre_segundos
+        """Trigger: bring the next review forward (never closer than min_between_seconds
         to the previous one, so a burst of changes does not burn tokens)."""
-        dcfg = self.cfg.get("disparadores", {})
-        new_time = time.time() + dcfg.get("espera_segundos", 5)
-        min_time = self.last_review_t + dcfg.get("min_entre_segundos", 40)
+        dcfg = self.cfg.get("triggers", {})
+        new_time = time.time() + dcfg.get("wait_seconds", 5)
+        min_time = self.last_review_t + dcfg.get("min_between_seconds", 40)
         if new_time < min_time:
             new_time = min_time
         # Grace after a punishment: give him time to close it
@@ -215,24 +233,24 @@ class Watcher:
     def lower_confidence(self, amount, reason):
         """A fault: trust goes down, a grace period starts so he can close it."""
         self.confidence = max(0.0, self.confidence - amount)
-        grace = self.cfg.get("confianza", {}).get("gracia_segundos", 40)
+        grace = self.cfg.get("trust", {}).get("grace_seconds", 40)
         self.grace_until = time.time() + grace
         log.info(tr("Confianza %.2f (%s). Gracia de %d s", "Confidence %.2f (%s). Grace of %d s"), self.confidence, reason, grace)
 
     def raise_confidence(self):
-        self.confidence = min(1.0, self.confidence + self.cfg.get("confianza", {}).get("recupera", 0.25))
+        self.confidence = min(1.0, self.confidence + self.cfg.get("trust", {}).get("recovery", 0.25))
 
     def cheat(self, reason):
-        self.stats["trampas"] = self.stats["trampas"] + 1
+        self.stats["cheats"] = self.stats["cheats"] + 1
         log.warning(tr("TRAMPA: %s", "CHEAT: %s"), reason)
-        self.session.add_event("trampa", motivo=reason)
+        self.session.add_event("cheat", reason=reason)
         self.local_note(tr("posible trampa: ", "possible cheat: ") + reason)
 
     def schedule(self):
         """Pick the next review time (random, adaptive)."""
-        iv = self.cfg["intervalos"]
-        alert_min = iv["alerta_min"]
-        alert_max = iv["alerta_max"]
+        iv = self.cfg["intervals"]
+        alert_min = iv["alert_min"]
+        alert_max = iv["alert_max"]
         if self.test_mode:
             alert_min = 15
             alert_max = 25
@@ -257,7 +275,7 @@ class Watcher:
             log.info(tr("Próxima revisión en %d s", "Next review in %d s"), wait)
 
     def typical_distractions(self):
-        path = os.path.join(self.base_folder, "distracciones_tipicas.txt")
+        path = compat.find(self.base_folder, "typical_distractions.txt")
         if os.path.exists(path):
             with open(path) as f:
                 return f.read().strip()[:500]
@@ -269,65 +287,65 @@ class Watcher:
         windows = screen.visible_windows()
         keys = ""
         for v in windows:
-            v["clasificacion"] = screen.classify_window(self.cfg, v)
-            keys = keys + v["clase"] + v["titulo"]
+            v["classification"] = screen.classify_window(self.cfg, v)
+            keys = keys + v["window_class"] + v["title"]
         changed = keys != self.previous_window_key
         self.previous_window_key = keys
 
         for v in windows:
-            if v["clasificacion"] == "prohibida":
+            if v["classification"] == "forbidden":
                 # Cooldown so we do not punish the same thing on every tick
-                grace = self.cfg.get("confianza", {}).get("gracia_segundos", 40)
+                grace = self.cfg.get("trust", {}).get("grace_seconds", 40)
                 if time.time() - self.last_local_punishment > grace:
                     self.last_local_punishment = time.time()
                     self.forbidden_openings = self.forbidden_openings + 1
-                    self.session.add_event("local", que="prohibida", ventana=v["clase"], titulo=v["titulo"])
-                    self.local_note(tr("abrió algo prohibido: %s %r", "opened something forbidden: %s %r") % (v["clase"], v["titulo"][:60]))
+                    self.session.add_event("local", what="forbidden", window=v["window_class"], title=v["title"])
+                    self.local_note(tr("abrió algo prohibido: %s %r", "opened something forbidden: %s %r") % (v["window_class"], v["title"][:60]))
                     self.punishments.apply(v, tr("Te veo: %s. Está en la lista negra. Cerralo y volvé a la clase.",
                                              "I see you: %s. It is on the blacklist. Close it and go back to the lesson.")
-                                          % v["titulo"][:60], "nivel0", True)
-                    self.last_punished = v["titulo"]
-                    self.lower_confidence(self.cfg.get("confianza", {}).get("baja_falta", 0.5), tr("lista negra", "blacklist"))
+                                          % v["title"][:60], "level0", True)
+                    self.last_punished = v["title"]
+                    self.lower_confidence(self.cfg.get("trust", {}).get("drop_per_miss", 0.5), tr("lista negra", "blacklist"))
                     self.extra = 0
                     self.streak = 0
                     if self.forbidden_openings == 3 or self.forbidden_openings == 6:
                         self.cheat(tr("abrió apps prohibidas %d veces", "opened forbidden apps %d times") % self.forbidden_openings)
-            elif v["clasificacion"] not in ("permitida", "musica") and changed:
+            elif v["classification"] not in ("allowed", "music") and changed:
                 # New window/tab not in the allowlist, that Claude has not seen yet
-                key = v["clase"] + v["titulo"]
-                active = self.cfg.get("disparadores", {}).get("activos", True) \
-                    and self.cfg.get("disparadores", {}).get("ventana_nueva", True)
+                key = v["window_class"] + v["title"]
+                active = self.cfg.get("triggers", {}).get("enabled", True) \
+                    and self.cfg.get("triggers", {}).get("new_window", True)
                 if key not in self.seen and key not in self.triggered and key not in self.approved:
                     self.triggered.add(key)
-                    if v["clasificacion"] == "sospechosa":
-                        self.local_note(tr("abrió %r", "opened %r") % v["titulo"][:60])
-                        self.bring_forward(tr("ventana sospechosa: ", "suspicious window: ") + v["titulo"][:60])
+                    if v["classification"] == "suspicious":
+                        self.local_note(tr("abrió %r", "opened %r") % v["title"][:60])
+                        self.bring_forward(tr("ventana sospechosa: ", "suspicious window: ") + v["title"][:60])
                     elif active:
-                        self.bring_forward(tr("ventana nueva: %s %r", "new window: %s %r") % (v["clase"], v["titulo"][:50]))
+                        self.bring_forward(tr("ventana nueva: %s %r", "new window: %s %r") % (v["window_class"], v["title"][:50]))
         return windows
 
     def level0_camera(self):
         """Pixel checks. Returns (res, frame)."""
         res, frame = self.camera.sample()
-        ccfg = self.cfg["camara"]
+        ccfg = self.cfg["camera"]
         if "error" in res:
             if not self.camera_busy:
                 self.camera_busy = True
                 log.warning(tr("Cámara ocupada (¿Meet?). Sigo solo con capturas de pantalla.",
                                 "Camera busy (Meet?). Continuing with screen captures only."))
-                self.session.add_event("sistema", que="camara_ocupada")
+                self.session.add_event("system", what="camera_busy")
                 self.local_note(tr("cámara ocupada por otra app", "camera busy with another app"))
             return res, None
         if self.camera_busy:
             self.camera_busy = False
             log.info(tr("Cámara libre otra vez.", "Camera free again."))
-            self.session.add_event("sistema", que="camara_libre")
+            self.session.add_event("system", what="camera_free")
 
-        if res["tapada"]:
+        if res["covered"]:
             if self.covered_since is None:
                 self.covered_since = time.time()
                 self.bring_forward(tr("cámara tapada u oscura", "camera covered or dark"))
-            elif time.time() - self.covered_since > ccfg["segundos_tapada"] and not self.covered_reported:
+            elif time.time() - self.covered_since > ccfg["covered_seconds"] and not self.covered_reported:
                 self.covered_reported = True
                 self.cheat(tr("cámara tapada/negra %d s", "camera covered/black %d s") % (time.time() - self.covered_since))
                 self.actions.notify("Vigilante", tr("Destapá la cámara. Queda registrado.", "Uncover the camera. This is logged."), urgent=True)
@@ -336,21 +354,21 @@ class Watcher:
             self.covered_reported = False
 
         # Trigger: the camera changed a lot since the last review (moved, left, phone...)
-        change = res.get("cambio_ref")
+        change = res.get("reference_change")
         if change is not None:
             if change > self.max_change:
                 self.max_change = change
-            dcfg = self.cfg.get("disparadores", {})
-            if dcfg.get("activos", True) and not self.camera_triggered and change > dcfg.get("camara_umbral", 0.45):
+            dcfg = self.cfg.get("triggers", {})
+            if dcfg.get("enabled", True) and not self.camera_triggered and change > dcfg.get("camera_threshold", 0.45):
                 self.camera_triggered = True
                 self.bring_forward(tr("cambio en la cámara (%.2f)", "camera change (%.2f)") % change)
 
-        if self.detector is not None and frame is not None and not res["tapada"]:
+        if self.detector is not None and frame is not None and not res["covered"]:
             self.detect_local(frame)
 
-        if res["congelada"]:
+        if res["frozen"]:
             self.frozen_count = self.frozen_count + 1
-            if self.frozen_count == ccfg["muestras_congelada"]:
+            if self.frozen_count == ccfg["frozen_samples"]:
                 self.cheat(tr("imagen de la cámara congelada (¿cámara virtual o foto?)",
                            "camera image frozen (virtual camera or a still image?)"))
                 self.bring_forward(tr("cámara congelada", "camera frozen"))
@@ -359,38 +377,38 @@ class Watcher:
         return res, frame
 
     def learn(self, t, result):
-        """Self-learning: Claude's 'celular_en_mano' labels the photo the detector saw."""
-        label = result.get("celular_en_mano")
+        """Self-learning: Claude's 'phone_in_hand' labels the photo the detector saw."""
+        phone_label = result.get("phone_in_hand")
         local = t.get("local") or {}
-        if label is None or not local.get("f") or result.get("confianza", 0) < 0.7:
+        if phone_label is None or not local.get("f") or result.get("confidence", 0) < 0.7:
             return
         # The photo the label refers to: the evidence one if there was a phone trigger
         ref = ""
-        if t.get("evidencia"):
-            ref = os.path.basename(t["evidencia"][0])
-        elif t.get("camara"):
-            ref = os.path.basename(t["camara"])
-        learning.add_example(local["f"], 1 if label else 0, "claude", ref)
-        self.stats["aprendidos"] = self.stats.get("aprendidos", 0) + 1
-        if t.get("por_celular") and not label:
-            self.stats["falsas_alarmas"] = self.stats.get("falsas_alarmas", 0) + 1
+        if t.get("evidence"):
+            ref = os.path.basename(t["evidence"][0])
+        elif t.get("camera"):
+            ref = os.path.basename(t["camera"])
+        learning.add_example(local["f"], 1 if phone_label else 0, "claude", ref)
+        self.stats["learned"] = self.stats.get("learned", 0) + 1
+        if t.get("by_phone") and not phone_label:
+            self.stats["false_alarms"] = self.stats.get("false_alarms", 0) + 1
             log.info(tr("Falsa alarma del detector local: aprendida", "Local detector false alarm: learned"))
-            self.session.add_event("local", que="falsa_alarma_aprendida", p=local.get("p_celular"))
+            self.session.add_event("local", what="learned_false_alarm", p=local.get("phone_prob"))
         model = learning.train()
         if model is not None:
             self.phone_filter.reload()
             log.info(tr("Filtro de celular reentrenado: %d ejemplos, filtro %.0f%% vs regla %.0f%% -> %s",
                          "Phone filter retrained: %d examples, filter %.0f%% vs rule %.0f%% -> %s"),
-                     model["n"], model["acierto_cv"] * 100, model["acierto_regla"] * 100,
-                     tr("filtro", "filter") if model["usar"] else tr("regla", "rule"))
+                     model["n"], model["accuracy_cv"] * 100, model["rule_accuracy"] * 100,
+                     tr("filtro", "filter") if model["use"] else tr("regla", "rule"))
 
     def max_skips(self):
         """How many reviews in a row can be skipped when the screen did not change.
         With the local detector seeing him in the chair and no phone, one more."""
-        base = self.cfg["general"].get("max_salteos_seguidos", 2)
+        base = self.cfg["general"].get("max_consecutive_skips", 2)
         local = self.last_local
-        if self.detector is not None and local and local.get("personas", 0) >= 1 \
-                and local.get("celular", 0.0) < self.cfg.get("detector", {}).get("umbral_celular", 0.45) \
+        if self.detector is not None and local and local.get("people", 0) >= 1 \
+                and local.get("phone", 0.0) < self.cfg.get("detector", {}).get("phone_threshold", 0.45) \
                 and self.phone_streak == 0:
             return base + 1
         return base
@@ -400,37 +418,37 @@ class Watcher:
         dcfg = self.cfg.get("detector", {})
         r = self.detector.summarize(frame)
         self.last_local = r
-        self.stats["detector_muestras"] = self.stats.get("detector_muestras", 0) + 1
+        self.stats["detector_samples"] = self.stats.get("detector_samples", 0) + 1
 
         # Phone: the learned filter decides (if trained), else the plain score threshold
         if self.phone_filter.is_ready():
-            r["p_celular"] = round(self.phone_filter.probability(r["f"]), 2)
-            has_phone = r["p_celular"] >= dcfg.get("umbral_prob", 0.6)
+            r["phone_prob"] = round(self.phone_filter.probability(r["f"]), 2)
+            has_phone = r["phone_prob"] >= dcfg.get("prob_threshold", 0.6)
         else:
-            has_phone = r["celular"] >= dcfg.get("umbral_celular", 0.30)
+            has_phone = r["phone"] >= dcfg.get("phone_threshold", 0.30)
         if has_phone:
             self.phone_streak = self.phone_streak + 1
         else:
             self.phone_streak = 0
             self.phone_triggered = False
-        if self.phone_streak >= dcfg.get("muestras_celular", 2) and not self.phone_triggered \
+        if self.phone_streak >= dcfg.get("phone_samples", 2) and not self.phone_triggered \
                 and time.time() > self.phone_ignore_until:
             self.phone_triggered = True
-            self.stats["disparos_celular"] = self.stats.get("disparos_celular", 0) + 1
-            self.local_note(tr("el detector local ve un celular (%.2f)", "the local detector sees a phone (%.2f)") % r["celular"])
-            self.bring_forward(tr("celular (detector local %.2f)", "phone (local detector %.2f)") % r.get("p_celular", r["celular"]))
+            self.stats["phone_triggers"] = self.stats.get("phone_triggers", 0) + 1
+            self.local_note(tr("el detector local ve un celular (%.2f)", "the local detector sees a phone (%.2f)") % r["phone"])
+            self.bring_forward(tr("celular (detector local %.2f)", "phone (local detector %.2f)") % r.get("phone_prob", r["phone"]))
             self.phone_trigger_pending = True
             # Keep this exact photo: hiding the phone before the review does not help
             self.trigger_photo = (frame.copy(), time.time(), r)
 
         # Nobody in the chair for a while
-        if r["personas"] == 0:
+        if r["people"] == 0:
             if self.nobody_since is None:
                 self.nobody_since = time.time()
-            elif time.time() - self.nobody_since > dcfg.get("segundos_ausente", 45) \
+            elif time.time() - self.nobody_since > dcfg.get("absent_seconds", 45) \
                     and not self.absence_triggered:
                 self.absence_triggered = True
-                self.stats["disparos_ausencia"] = self.stats.get("disparos_ausencia", 0) + 1
+                self.stats["absence_triggers"] = self.stats.get("absence_triggers", 0) + 1
                 self.local_note(tr("el detector local no ve a nadie hace %d s", "the local detector has seen nobody for %d s") % (time.time() - self.nobody_since))
                 self.bring_forward(tr("nadie en la silla (detector local)", "nobody in the chair (local detector)"))
             self.person_streak = 0
@@ -446,8 +464,8 @@ class Watcher:
         """Take screen + camera. Returns the job dict, or None if skipped."""
         tmp = self.session.tmp
         stamp = datetime.datetime.now().strftime("%H%M%S")
-        png = os.path.join(tmp, "pantalla_%s.png" % stamp)
-        jpg = os.path.join(tmp, "pantalla_%s.jpg" % stamp)
+        png = os.path.join(tmp, "screen_%s.png" % stamp)
+        jpg = os.path.join(tmp, "screen_%s.jpg" % stamp)
         if not screen.capture(png):
             log.warning(tr("No pude capturar la pantalla", "Could not capture the screen"))
             self.schedule()
@@ -459,12 +477,12 @@ class Watcher:
         # Skip: same window and the screen did not change
         key = ""
         for v in windows:
-            key = key + v["direccion"] + v["titulo"]
+            key = key + v["address"] + v["title"]
         skip = False
         was_triggered = self.trigger_reason != ""
-        if self.cfg["general"].get("saltear_revisiones", True) and self.last_hash is not None and not was_triggered:
+        if self.cfg["general"].get("skip_reviews", True) and self.last_hash is not None and not was_triggered:
             dist = screen.hash_distance(h, self.last_hash)
-            if key == self.last_key and dist <= self.cfg["umbrales"]["hash_distancia"] \
+            if key == self.last_key and dist <= self.cfg["thresholds"]["hash_distance"] \
                     and self.consecutive_skips < self.max_skips() \
                     and self.covered_since is None and self.frozen_count == 0:
                 skip = True
@@ -473,7 +491,7 @@ class Watcher:
 
         if skip:
             self.consecutive_skips = self.consecutive_skips + 1
-            self.stats["salteos"] = self.stats["salteos"] + 1
+            self.stats["skips"] = self.stats["skips"] + 1
             log.info(tr("Pantalla sin cambios: salteo la revisión (%d seguidas)", "Screen unchanged: skipping the review (%d in a row)"), self.consecutive_skips)
             os.remove(jpg)
             self.schedule()
@@ -493,16 +511,16 @@ class Watcher:
                 self.camera.set_reference()
                 photo = os.path.join(tmp, "camara_%s.jpg" % stamp)
                 self.camera.save_jpeg(frame, photo)
-                note = tr("brillo %.0f/255", "brightness %.0f/255") % res["brillo"]
-                if res["tapada"]:
+                note = tr("brillo %.0f/255", "brightness %.0f/255") % res["brightness"]
+                if res["covered"]:
                     note = note + tr(", posiblemente tapada o negra", ", possibly covered or black")
-                if res["congelada"]:
+                if res["frozen"]:
                     note = note + tr(", imagen idéntica a la anterior (¿congelada?)", ", image identical to the previous one (frozen?)")
                 if self.last_local:
                     note = note + tr(". Detector local (orientativo, puede fallar): %d persona(s), celular %.2f",
                                     ". Local detector (indicative, may fail): %d person(s), phone %.2f") % (
-                        self.last_local.get("personas", 0),
-                        self.last_local.get("p_celular", self.last_local.get("celular", 0.0)))
+                        self.last_local.get("people", 0),
+                        self.last_local.get("phone_prob", self.last_local.get("phone", 0.0)))
 
         # Evidence photo from the local phone trigger (if recent)
         evidence = None
@@ -522,7 +540,7 @@ class Watcher:
         self.last_review_t = time.time()
         self.seen = set()
         for v in windows:
-            self.seen.add(v["clase"] + v["titulo"])
+            self.seen.add(v["window_class"] + v["title"])
         self.triggered = set()
         reason = self.trigger_reason
         if reason == "":
@@ -531,49 +549,49 @@ class Watcher:
         self.camera_triggered = False
         max_change = self.max_change
         self.max_change = 0.0
-        self.stats["motivos"][reason.split(":")[0].split(" (")[0]] = \
-            self.stats["motivos"].get(reason.split(":")[0].split(" (")[0], 0) + 1
+        self.stats["reasons"][reason.split(":")[0].split(" (")[0]] = \
+            self.stats["reasons"].get(reason.split(":")[0].split(" (")[0], 0) + 1
 
         now = datetime.datetime.now()
         ctx = {
-            "materia": self.lesson["materia"],
-            "descripcion": self.lesson.get("descripcion", ""),
-            "tema": self.topic,
-            "hora": now.strftime("%H:%M"),
-            "minutos": int((now - self.session.start).total_seconds() / 60),
-            "ventanas": windows,
-            "camara_nota": note,
-            "historial": "; ".join(self.history),
-            "eventos_locales": "; ".join(self.local_events),
-            "tipicas": self.typical_distractions(),
-            "sp": sp.context_text(sp.read_state()) if self.origin == "horario" else "",
+            "subject": self.lesson["subject"],
+            "description": self.lesson.get("description", ""),
+            "topic": self.topic,
+            "time": now.strftime("%H:%M"),
+            "minutes": int((now - self.session.start).total_seconds() / 60),
+            "windows": windows,
+            "camera_note": note,
+            "history": "; ".join(self.history),
+            "local_events": "; ".join(self.local_events),
+            "typical": self.typical_distractions(),
+            "sp": sp.context_text(sp.read_state()) if self.origin == "schedule" else "",
             "personal": self.cfg.get("personal", {}),
             "plan": self.plan.context() if self.plan is not None else "",
-            "reincidencias": self.punishments.strikes,
+            "strikes": self.punishments.strikes,
         }
         photo_local = dict(self.last_local) if photo else {}
         if evidence is not None:
             photo_local = evidence_local
         by_phone = self.phone_trigger_pending
         self.phone_trigger_pending = False
-        return {"local": photo_local, "por_celular": by_phone, "evidencia": evidence,
-                "ventanas": windows, "pantalla": jpg, "camara": photo, "ctx": ctx,
-                "motivo": reason, "cambio_max": round(max_change, 3)}
+        return {"local": photo_local, "by_phone": by_phone, "evidence": evidence,
+                "windows": windows, "screen": jpg, "camera": photo, "ctx": ctx,
+                "reason": reason, "max_change": round(max_change, 3)}
 
     def finish_review(self, result, calls):
         t = self.job
-        # Captures: kept in capturas/ if guardar_capturas (his choice), otherwise deleted
-        save = self.cfg["general"].get("guardar_capturas", False)
+        # Captures: kept in captures/ if save_captures (his choice), otherwise deleted
+        save = self.cfg["general"].get("save_captures", False)
         files = []
-        paths = {"pantalla": t["pantalla"], "camara": t["camara"]}
-        if t.get("evidencia"):
-            paths["evidencia"] = t["evidencia"][0]
+        paths = {"screen": t["screen"], "camera": t["camera"]}
+        if t.get("evidence"):
+            paths["evidence"] = t["evidence"][0]
         for key in paths:
             path = paths[key]
             if path and os.path.exists(path):
                 if save:
                     if not self.captures_folder:
-                        self.captures_folder = os.path.join(self.session.folder, "capturas")
+                        self.captures_folder = os.path.join(self.session.folder, "captures")
                         os.makedirs(self.captures_folder, exist_ok=True)
                     destination = os.path.join(self.captures_folder, os.path.basename(path))
                     shutil.move(path, destination)
@@ -586,8 +604,8 @@ class Watcher:
 
         if result is None:
             self.consecutive_failures = self.consecutive_failures + 1
-            self.stats["fallas"] = self.stats["fallas"] + 1
-            self.session.add_event("sistema", que="claude_fallo", error=calls[-1]["error"])
+            self.stats["failures"] = self.stats["failures"] + 1
+            self.session.add_event("system", what="claude_failed", error=calls[-1]["error"])
             if self.consecutive_failures == 3:
                 self.actions.notify("Vigilante", tr("Claude no responde. Sigo vigilando solo en local.",
                                                     "Claude is not responding. Continuing with local watching only."))
@@ -595,103 +613,104 @@ class Watcher:
             return
 
         self.consecutive_failures = 0
-        self.stats["revisiones"] = self.stats["revisiones"] + 1
-        verdict = result["veredicto"]
-        self.stats["veredictos"][verdict] = self.stats["veredictos"].get(verdict, 0) + 1
+        self.stats["reviews"] = self.stats["reviews"] + 1
+        verdict = result["verdict"]
+        verdict_text = label("verdict", verdict)    # what the user sees (persisted value is English)
+        self.stats["verdicts"][verdict] = self.stats["verdicts"].get(verdict, 0) + 1
         time_of_day = datetime.datetime.now().strftime("%H:%M")
-        self.history.append(tr("%s %s (pantalla: %s; cámara: %s)", "%s %s (screen: %s; camera: %s)") % (time_of_day, verdict, result.get("pantalla_ve", "")[:60],
-                                                                    result.get("camara_ve", "")[:60]))
+        self.history.append(tr("%s %s (pantalla: %s; cámara: %s)", "%s %s (screen: %s; camera: %s)") % (time_of_day, verdict_text, result.get("screen_sees", "")[:60],
+                                                                    result.get("camera_sees", "")[:60]))
         # Window Claude blamed (index in the visible list), or None
         culprit = None
-        idx = result.get("ventana_culpable", -1)
-        if isinstance(idx, int) and 0 <= idx < len(t["ventanas"]):
-            culprit = t["ventanas"][idx]
-        self.session.add_event("revision", veredicto=verdict, confianza=result["confianza"],
-                           pantalla_ve=result.get("pantalla_ve"), camara_ve=result.get("camara_ve"),
-                           explicacion=result["explicacion"], accion=result["accion"],
-                           modelo=result["modelo"], haiku=result.get("haiku"),
-                           motivo=t["motivo"], cambio_camara=t["cambio_max"], capturas=files,
-                           celular_en_mano=result.get("celular_en_mano"),
-                           culpable=culprit["clase"] if culprit else "",
-                           titulo=culprit["titulo"] if culprit else "")
+        idx = result.get("culprit_window", -1)
+        if isinstance(idx, int) and 0 <= idx < len(t["windows"]):
+            culprit = t["windows"][idx]
+        self.session.add_event("review", verdict=verdict, confidence=result["confidence"],
+                           screen_sees=result.get("screen_sees"), camera_sees=result.get("camera_sees"),
+                           explanation=result["explanation"], action=result["action"],
+                           model=result["model"], haiku=result.get("haiku"),
+                           reason=t["reason"], camera_change=t["max_change"], captures=files,
+                           phone_in_hand=result.get("phone_in_hand"),
+                           culprit=culprit["window_class"] if culprit else "",
+                           title=culprit["title"] if culprit else "")
 
         self.learn(t, result)
 
         # Every review shows up in the notifications, so the trail is visible
-        who = result["modelo"]
+        who = result["model"]
         if result.get("haiku"):
             who = "haiku → " + who
-        self.actions.notify("Vigilante: %s (%.0f%%, %s)" % (verdict, result["confianza"] * 100, who),
-                                tr("Pantalla: %s\nCámara: %s", "Screen: %s\nCamera: %s") % (result.get("pantalla_ve", ""),
-                                                              result.get("camara_ve", "")))
+        self.actions.notify("Vigilante: %s (%.0f%%, %s)" % (verdict_text, result["confidence"] * 100, who),
+                                tr("Pantalla: %s\nCámara: %s", "Screen: %s\nCamera: %s") % (result.get("screen_sees", ""),
+                                                              result.get("camera_sees", "")))
 
-        if verdict == "concentrado" or verdict == "musica":
+        if verdict == "focused" or verdict == "music":
             # Suspicious windows he had open are fine for now: no more triggers for them
-            for v in t["ventanas"]:
-                if v.get("clasificacion") == "sospechosa":
-                    self.approved.add(v["clase"] + v["titulo"])
-        if verdict in ("concentrado", "musica") and self.phone_streak > 0:
+            for v in t["windows"]:
+                if v.get("classification") == "suspicious":
+                    self.approved.add(v["window_class"] + v["title"])
+        if verdict in ("focused", "music") and self.phone_streak > 0:
             # The detector sees a phone but Claude says it is fine (e.g. lying on the desk)
-            self.phone_ignore_until = time.time() + self.cfg.get("detector", {}).get("ignorar_minutos", 5) * 60
-        if verdict == "concentrado":
+            self.phone_ignore_until = time.time() + self.cfg.get("detector", {}).get("ignore_minutes", 5) * 60
+        if verdict == "focused":
             self.raise_confidence()
             self.streak = self.streak + 1
-            iv = self.cfg["intervalos"]
-            if self.streak >= iv["racha_para_ampliar"] and self.range_max + self.extra < iv["revision_tope"]:
-                self.extra = self.extra + iv["ampliar_segundos"]
+            iv = self.cfg["intervals"]
+            if self.streak >= iv["streak_to_widen"] and self.range_max + self.extra < iv["review_cap"]:
+                self.extra = self.extra + iv["widen_seconds"]
                 log.info(tr("Racha de %d: amplío el rango (+%d s)", "Streak of %d: widening the range (+%d s)"), self.streak, self.extra)
-        elif verdict == "musica":
+        elif verdict == "music":
             # Choosing music: tolerated N times, then a warning popup. Never closes the tab.
-            mcfg = self.cfg.get("musica", {})
-            if time.time() - self.last_music > mcfg.get("olvido_minutos", 15) * 60:
+            mcfg = self.cfg.get("music", {})
+            if time.time() - self.last_music > mcfg.get("forget_minutes", 15) * 60:
                 self.music_seen = 0
             self.last_music = time.time()
             self.music_seen = self.music_seen + 1
-            tolerance = mcfg.get("tolerancia", 1)
+            tolerance = mcfg.get("tolerance", 1)
             if self.music_seen <= tolerance:
                 self.actions.notify(tr("Vigilante: música (%d/%d)", "Vigilante: music (%d/%d)") % (self.music_seen, tolerance),
                                         tr("Te vi eligiendo música. Pasa, pero no te quedes en YouTube.",
                                                     "I saw you choosing music. It is fine, but do not stay on YouTube."))
-                self.session.add_event("local", que="musica_tolerada", vez=self.music_seen)
+                self.session.add_event("local", what="music_tolerated", nth=self.music_seen)
             else:
-                message = result["mensaje"] or tr("Ya van %d veces cambiando música. Dejá una playlist y volvé.",
+                message = result["message"] or tr("Ya van %d veces cambiando música. Dejá una playlist y volvé.",
                                                   "That is %d times changing music. Leave a playlist on and come back.") \
                     % self.music_seen
                 self.actions.popup(1 if self.music_seen == tolerance + 1 else 2, tr("MÚSICA OTRA VEZ", "MUSIC AGAIN"), message)
-                self.session.add_event("accion", reincidencia=self.punishments.strikes, origen=result["modelo"],
-                                   accion=tr("advertencia música (%da vez)", "music warning (time %d)") % self.music_seen, ventana="",
-                                   titulo="", mensaje=message)
+                self.session.add_event("action", strike=self.punishments.strikes, origin=result["model"],
+                                   action="music warning (time %d)" % self.music_seen, window="",
+                                   title="", message=message)
                 self.confidence = max(0.0, self.confidence - 0.25)
-        elif verdict == "dudoso":
+        elif verdict == "doubtful":
             # Even Sonnet could not tell: look again a bit sooner, no punishment
             self.confidence = max(0.0, self.confidence - 0.25)
         else:
             self.streak = 0
             self.extra = 0
-            if verdict not in ("distraido", "trampa"):
+            if verdict not in ("distracted", "cheat"):
                 culprit = None
             # Same incident as the last punishment (still closing it): do not punish twice
-            grace = self.cfg.get("confianza", {}).get("gracia_segundos", 40)
-            same = culprit is not None and culprit["titulo"] == self.last_punished \
+            grace = self.cfg.get("trust", {}).get("grace_seconds", 40)
+            same = culprit is not None and culprit["title"] == self.last_punished \
                 and time.time() - self.last_local_punishment < grace + 5
             if same:
                 log.info(tr("Mismo incidente que el castigo anterior: no lo cuento de nuevo", "Same incident as the previous punishment: not counting it again"))
-                self.actions.notify("Vigilante", tr("Todavía tenés abierto: %s. Cerralo.", "You still have this open: %s. Close it.") % culprit["titulo"][:60],
+                self.actions.notify("Vigilante", tr("Todavía tenés abierto: %s. Cerralo.", "You still have this open: %s. Close it.") % culprit["title"][:60],
                                         urgent=True)
                 self.schedule()
                 return
-            self.lower_confidence(1.0 if verdict == "trampa" else
-                                 self.cfg.get("confianza", {}).get("baja_falta", 0.5), verdict)
+            self.lower_confidence(1.0 if verdict == "cheat" else
+                                 self.cfg.get("trust", {}).get("drop_per_miss", 0.5), verdict_text)
             if culprit is not None:
-                self.last_punished = culprit["titulo"]
+                self.last_punished = culprit["title"]
                 self.last_local_punishment = time.time()
-            if verdict == "trampa":
-                self.cheat(tr("Claude: ", "Claude: ") + result["explicacion"])
-            confirmed = result["modelo"] == self.cfg["modelos"]["escalamiento"] \
-                and not result.get("sin_confirmar")
-            if verdict not in ("distraido", "trampa"):
+            if verdict == "cheat":
+                self.cheat(tr("Claude: ", "Claude: ") + result["explanation"])
+            confirmed = result["model"] == self.cfg["models"]["escalation"] \
+                and not result.get("unconfirmed")
+            if verdict not in ("distracted", "cheat"):
                 culprit = None
-            self.punishments.apply(culprit, result["mensaje"], result["modelo"], confirmed)
+            self.punishments.apply(culprit, result["message"], result["model"], confirmed)
         self.schedule()
 
     # ------------------------------------------------------------------ super productivity
@@ -699,57 +718,57 @@ class Watcher:
         """Follow the SP state. Returns True (watch), False (break: do not watch) or None (end)."""
         spcfg = self.cfg.get("superproductivity", {})
         mode, minutes, limit, state = sp.watch_state(self.cfg)
-        max_pause = spcfg.get("max_pausa_minutos", 30)
-        # mode is persisted data ("descanso"/"pausa"): translate only for display
-        mode_label = tr("descanso", "break") if mode == "descanso" else tr("pausa", "pause")
+        max_pause = spcfg.get("max_pause_minutes", 30)
+        # mode is persisted data ("break"/"pause"): translate only for display
+        mode_label = tr("descanso", "break") if mode == "break" else tr("pausa", "pause")
 
-        if mode == "nada":
+        if mode == "none":
             self.sp_end = tr("terminó", "ended")
-            if state and state.get("evento"):
-                self.sp_end = tr("terminó (%s)", "ended (%s)") % state["evento"]
+            if state and state.get("event"):
+                self.sp_end = tr("terminó (%s)", "ended (%s)") % state["event"]
             log.info("Super Productivity: %s", self.sp_end)
             return None
-        if mode != "vigilar" and minutes > max_pause:
+        if mode != "watch" and minutes > max_pause:
             self.sp_end = tr("abandonó la sesión: %s de %d min", "abandoned the session: %s of %d min") % (mode_label, minutes)
             log.warning("Super Productivity: %s", self.sp_end)
-            self.session.add_event("trampa", motivo=self.sp_end)
-            self.stats["trampas"] = self.stats["trampas"] + 1
+            self.session.add_event("cheat", reason=self.sp_end)
+            self.stats["cheats"] = self.stats["cheats"] + 1
             self.actions.notify("Vigilante", tr("Sesión cerrada: ", "Session closed: ") + self.sp_end, urgent=True)
             return None
 
-        if mode == "vigilar":
+        if mode == "watch":
             if self.paused:
                 log.info(tr("Super Productivity: volviste, sigo vigilando", "Super Productivity: you are back, watching again"))
-                self.session.add_event("sistema", que="sp_vuelve")
+                self.session.add_event("system", what="sp_back")
                 self.next_review = time.time() + 10
             self.paused = False
             self.reminders = 0
             # The task may change in the middle of the session
-            if state and state.get("tarea") and state["tarea"].get("titulo") != self.lesson["materia"]:
-                new_lesson = sp.lesson_from_task(state["tarea"], state.get("duracion_min"))
-                self.lesson["materia"] = new_lesson["materia"]
-                self.lesson["descripcion"] = new_lesson["descripcion"]
-                log.info(tr("Tarea nueva: %s", "New task: %s"), self.lesson["materia"])
+            if state and state.get("task") and state["task"].get("title") != self.lesson["subject"]:
+                new_lesson = sp.lesson_from_task(state["task"], state.get("duration_min"))
+                self.lesson["subject"] = new_lesson["subject"]
+                self.lesson["description"] = new_lesson["description"]
+                log.info(tr("Tarea nueva: %s", "New task: %s"), self.lesson["subject"])
             return True
 
         # Break or pause: not watched, but past the limit you have to come back
         if not self.paused:
             log.info(tr("Super Productivity: %s (hasta %d min), no vigilo", "Super Productivity: %s (up to %d min), not watching"), mode_label, limit)
-            self.session.add_event("sistema", que="sp_" + mode, limite=limit)
+            self.session.add_event("system", what="sp_" + mode, limit=limit)
             self.paused = True
             self.reminders = 0
-        every = spcfg.get("recordar_cada_minutos", 2) * 60
+        every = spcfg.get("remind_every_minutes", 2) * 60
         if minutes > limit and time.time() - self.last_reminder > every:
             self.last_reminder = time.time()
             self.reminders = self.reminders + 1
             overdue = int(minutes - limit)
             if self.reminders == 1:
                 self.extended_breaks = self.extended_breaks + 1
-                self.session.add_event("local", que="descanso_extendido", modo=mode, limite=limit)
+                self.session.add_event("local", what="extended_break", mode=mode, limit=limit)
             level = min(3, self.reminders)
             texts = {
-                1: tr("Se terminó el %s (%d min). Volvé a \"%s\".", "The %s is over (%d min). Go back to \"%s\".") % (mode_label, limit, self.lesson["materia"]),
-                2: tr("Ya te pasaste %d min del %s. %s no se estudia solo.", "You are %d min past the %s. %s will not study itself.") % (overdue, mode_label, self.lesson["materia"]),
+                1: tr("Se terminó el %s (%d min). Volvé a \"%s\".", "The %s is over (%d min). Go back to \"%s\".") % (mode_label, limit, self.lesson["subject"]),
+                2: tr("Ya te pasaste %d min del %s. %s no se estudia solo.", "You are %d min past the %s. %s will not study itself.") % (overdue, mode_label, self.lesson["subject"]),
                 3: tr("Van %d min de más. A los %d min de pausa la sesión cuenta como abandonada.", "%d min over. After %d min of pause the session counts as abandoned.") % (overdue, max_pause),
             }
             self.actions.popup(level, tr("VOLVÉ", "GET BACK"), texts[level])
@@ -762,18 +781,18 @@ class Watcher:
         last = ""
         if len(self.history) > 0:
             last = self.history[-1]
-        state = "vigilando"
+        state = "watching"
         if not active:
-            state = "descanso"
-            if self.plan is None or self.plan.block_kind() != "descanso":
-                state = "pausa"
+            state = "break"
+            if self.plan is None or self.plan.block_kind() != "break":
+                state = "pause"
         write_state({
-            "estado": state, "modo": self.origin, "materia": self.lesson["materia"],
-            "inicio": self.session.start.strftime("%H:%M"), "fin": self.end_time.strftime("%H:%M"),
+            "state": state, "mode": self.origin, "subject": self.lesson["subject"],
+            "start": self.session.start.strftime("%H:%M"), "end": self.end_time.strftime("%H:%M"),
             "plan": self.plan.context() if self.plan is not None else "",
-            "ultimo": last, "reincidencias": self.punishments.strikes,
-            "proxima_s": max(0, int(self.next_review - time.time())), "carpeta": self.session.folder,
-            "confianza": round(self.confidence, 2),
+            "last": last, "strikes": self.punishments.strikes,
+            "next_s": max(0, int(self.next_review - time.time())), "folder": self.session.folder,
+            "trust": round(self.confidence, 2),
             "local": self.last_local,
         })
 
@@ -785,54 +804,54 @@ class Watcher:
         """
         p = self.plan
         state = sp.read_state()
-        sp_focus = "inactivo"
+        sp_focus = "idle"
         if state:
-            sp_focus = state.get("foco", "inactivo")
+            sp_focus = state.get("focus", "idle")
         # Follow SP's timer only for pomodoro plans with SP in Pomodoro mode (a flow plan keeps its
         # own minutes even if SP's Flowtime is running, since Flowtime has no end)
-        sp_pomodoro = state is not None and state.get("modo_foco") == "Pomodoro" \
-            and p.choice["tipo"] == "pomodoro"
-        if sp_focus in ("sesion", "descanso", "pausa") and sp_pomodoro:
+        sp_pomodoro = state is not None and state.get("focus_mode") == "Pomodoro" \
+            and p.choice["type"] == "pomodoro"
+        if sp_focus in ("session", "break", "pause") and sp_pomodoro:
             if p.sp_base is None:
-                p.sp_base = state.get("sesiones_completas", 0)
+                p.sp_base = state.get("completed_sessions", 0)
                 log.info(tr("Plan sincronizado con el timer de Super Productivity", "Plan synced with the Super Productivity timer"))
-            if sp_focus == "sesion":
+            if sp_focus == "session":
                 p.focus_total = p.focus_total + seconds
             # Our own blocks are not used: stay on a focus block (SP decides breaks)
             p.idx = 0
             p.elapsed = 0.0
-            p.sp_done = state.get("sesiones_completas", 0) - p.sp_base
+            p.sp_done = state.get("completed_sessions", 0) - p.sp_base
             if p.sp_done >= p.sp_target:
-                r = "fin"
+                r = "end"
             else:
-                r = "sigue"
+                r = "continue"
         else:
             r = p.advance(seconds)
-        if r == "cambio":
+        if r == "change":
             n, total = p.focus_number()
-            if p.block_kind() == "descanso":
+            if p.block_kind() == "break":
                 text = tr("Terminaste el %s %d de %d. Descansá %d min, te aviso cuando vuelvas.",
                           "You finished %s %d of %d. Rest %d min, I will tell you when you are back.") % (
-                    tr("pomodoro", "pomodoro") if p.choice["tipo"] == "pomodoro" else tr("bloque", "block"), n - 1, total,
+                    tr("pomodoro", "pomodoro") if p.choice["type"] == "pomodoro" else tr("bloque", "block"), n - 1, total,
                     p.blocks[p.idx][1])
                 log.info(tr("Plan: descanso de %d min", "Plan: %d min break"), p.blocks[p.idx][1])
                 self.actions.popup(1, tr("DESCANSO", "BREAK"), text)
-                self.session.add_event("sistema", que="plan_descanso", minutos=p.blocks[p.idx][1])
+                self.session.add_event("system", what="plan_break", minutes=p.blocks[p.idx][1])
             else:
                 text = tr("Arranca el pomodoro %d de %d (%d min). Volvé a \"%s\".",
                           "Pomodoro %d of %d starts (%d min). Go back to \"%s\".") % (
-                    n, total, p.blocks[p.idx][1], self.lesson["materia"])
+                    n, total, p.blocks[p.idx][1], self.lesson["subject"])
                 log.info(tr("Plan: vuelve el foco (%d de %d)", "Plan: focus is back (%d of %d)"), n, total)
                 self.actions.popup(2, tr("VOLVÉ", "GET BACK"), text)
-                self.session.add_event("sistema", que="plan_foco", bloque=n)
+                self.session.add_event("system", what="plan_focus", block=n)
                 self.next_review = time.time() + 20
-        elif r == "fin":
+        elif r == "end":
             self.actions.play_sound()
             log.info(tr("Plan cumplido: %s", "Plan completed: %s"), p.summary())
-            self.session.add_event("sistema", que="plan_cumplido", summary=p.summary())
-            choice = planmod.ask("continue", self.lesson["materia"], p.summary())
-            task_id = state.get("tarea", {}).get("id") if state and state.get("tarea") else None
-            if choice is None or choice.get("tipo") == "terminar":
+            self.session.add_event("system", what="plan_done", summary=p.summary())
+            choice = planmod.ask("continue", self.lesson["subject"], p.summary())
+            task_id = state.get("task", {}).get("id") if state and state.get("task") else None
+            if choice is None or choice.get("type") == "finish":
                 self.plan_done = True
                 self.sp_end = tr("cumplió el plan (%s)", "completed the plan (%s)") % p.summary()
                 # Stop the task's time tracking in SP (plugins cannot cancel SP's focus timer)
@@ -849,7 +868,7 @@ class Watcher:
     def capture_lesson(self):
         """Save a capture of the class window (Meet) if the slide changed."""
         stamp = datetime.datetime.now().strftime("%H%M%S")
-        png = os.path.join(self.session.tmp, "clase_%s.png" % stamp)
+        png = os.path.join(self.session.tmp, "lesson_%s.png" % stamp)
         if not screen.capture_lesson(png):
             return
         h = screen.dhash(png)
@@ -865,11 +884,11 @@ class Watcher:
         log.info(tr("Captura de la clase guardada (%d)", "Lesson capture saved (%d)"), len(self.captures))
 
     def log_call(self, info):
-        m = info["modelo"]
-        self.stats["llamadas"][m] = self.stats["llamadas"].get(m, 0) + 1
+        m = info["model"]
+        self.stats["calls"][m] = self.stats["calls"].get(m, 0) + 1
         self.stats["tokens_in"] = self.stats["tokens_in"] + info["tokens_in"]
         self.stats["tokens_out"] = self.stats["tokens_out"] + info["tokens_out"]
-        self.session.add_event("llamada", **info)
+        self.session.add_event("call", **info)
 
     def launch_synthesis(self):
         new_captures = self.captures[self.captures_synthesized:]
@@ -888,10 +907,10 @@ class Watcher:
         if res is None:
             log.warning(tr("La síntesis falló: %s", "Synthesis failed: %s"), info["error"])
             return
-        self.topic = res["tema"]
-        self.points = res["puntos_clave"]
+        self.topic = res["topic"]
+        self.points = res["key_points"]
         log.info(tr("Tema actualizado: %s", "Topic updated: %s"), self.topic)
-        self.session.add_event("sintesis", tema=self.topic, puntos=self.points)
+        self.session.add_event("synthesis", topic=self.topic, points=self.points)
 
     def subtopics(self):
         """Subtask titles of the parent task (when studying its "General" subtask)."""
@@ -899,71 +918,71 @@ class Watcher:
         if self.origin != "superproductivity":
             return []
         self.sp_data = sp_cmd.export()
-        if not self.sp_data or not self.lesson.get("tarea_id"):
+        if not self.sp_data or not self.lesson.get("task_id"):
             return []
-        by_id = {t["id"]: t for t in self.sp_data["tareas"]}
-        current = by_id.get(self.lesson["tarea_id"])
-        if current is None or not current["padre"]:
+        by_id = {t["id"]: t for t in self.sp_data["tasks"]}
+        current = by_id.get(self.lesson["task_id"])
+        if current is None or not current["parent"]:
             return []
-        return [t["titulo"] for t in self.sp_data["tareas"]
-                if t["padre"] == current["padre"] and t["titulo"] != "General"]
+        return [t["title"] for t in self.sp_data["tasks"]
+                if t["parent"] == current["parent"] and t["title"] != "General"]
 
     def split_general(self):
         """Studied on "General": Claude splits today's minutes among the sibling subtasks."""
-        if self.origin != "superproductivity" or not self.lesson.get("tarea_id"):
+        if self.origin != "superproductivity" or not self.lesson.get("task_id"):
             return ""
-        if not self.lesson.get("tarea_titulo", "").endswith("> General"):
+        if not self.lesson.get("task_title", "").endswith("> General"):
             return ""
         data = getattr(self, "sp_data", None) or sp_cmd.export()
         if not data:
             return ""
-        by_id = {t["id"]: t for t in data["tareas"]}
-        general = by_id.get(self.lesson["tarea_id"])
-        if general is None or not general["padre"]:
+        by_id = {t["id"]: t for t in data["tasks"]}
+        general = by_id.get(self.lesson["task_id"])
+        if general is None or not general["parent"]:
             return ""
         today = datetime.date.today().isoformat()
-        minutes = general.get("tiempo_por_dia_min", {}).get(today, 0)
+        minutes = general.get("time_per_day_min", {}).get(today, 0)
         if self.plan is not None:
             # Only what was studied in this session (not earlier General time of the day)
             minutes = min(minutes, round(self.plan.focus_total / 60))
-        siblings = [t for t in data["tareas"] if t["padre"] == general["padre"] and t["id"] != general["id"]]
+        siblings = [t for t in data["tasks"] if t["parent"] == general["parent"] and t["id"] != general["id"]]
         if minutes < 1 or not siblings:
             return ""
         timeline = []
         for e in self.session.read_events():
-            if e["tipo"] == "revision":
-                timeline.append("%s %s" % (e["hora"][:5], e.get("pantalla_ve") or ""))
-        res, info = synthesis.split_time(self.cfg, by_id[general["padre"]]["titulo"],
-                                             [t["titulo"] for t in siblings], minutes, timeline, self.topic)
+            if e["type"] == "review":
+                timeline.append("%s %s" % (e["time"][:5], e.get("screen_sees") or ""))
+        res, info = synthesis.split_time(self.cfg, by_id[general["parent"]]["title"],
+                                             [t["title"] for t in siblings], minutes, timeline, self.topic)
         self.log_call(info)
         if res is None:
             return ""
         towards = []
         parts = []
-        for r in res["reparto"]:
-            destination = [t for t in siblings if t["titulo"] == r["subtarea"]]
-            if destination and r["minutos"] >= 1:
-                towards.append({"taskId": destination[0]["id"], "ms": int(r["minutos"] * 60000)})
-                parts.append("%s: %d min" % (r["subtarea"], round(r["minutos"])))
+        for r in res["allocation"]:
+            destination = [t for t in siblings if t["title"] == r["subtask"]]
+            if destination and r["minutes"] >= 1:
+                towards.append({"taskId": destination[0]["id"], "ms": int(r["minutes"] * 60000)})
+                parts.append("%s: %d min" % (r["subtask"], round(r["minutes"])))
         if not towards:
             return ""
-        out = sp_cmd.send([{"op": "moverTiempo", "desde": general["id"], "dia": today, "hacia": towards}], wait_seconds=20)
+        out = sp_cmd.send([{"op": "moveTime", "from_task": general["id"], "day": today, "to": towards}], wait_seconds=20)
         if out is None or not out[0].get("ok"):
             log.warning(tr("No pude mover el tiempo en SP: %s", "Could not move the time in SP: %s"), out)
             return tr("Reparto propuesto (no se pudo aplicar en SP): ", "Proposed split (could not be applied in SP): ") + "; ".join(parts)
-        text = tr("Tiempo repartido desde General: ", "Time split from General: ") + "; ".join(parts) + ". " + res["explicacion"]
+        text = tr("Tiempo repartido desde General: ", "Time split from General: ") + "; ".join(parts) + ". " + res["explanation"]
         log.info(text)
-        self.session.add_event("reparto", reparto=parts, explicacion=res["explicacion"])
+        self.session.add_event("allocation", allocation=parts, explanation=res["explanation"])
         self.actions.notify(tr("Vigilante: tiempo repartido", "Vigilante: time split"), "; ".join(parts))
         return text
 
     def distractions_text(self):
         items = []
         for e in self.session.read_events():
-            if e["tipo"] == "revision" and e["veredicto"] not in ("concentrado", "dudoso"):
-                items.append("%s %s (%s)" % (e["hora"][:5], e["veredicto"], (e.get("pantalla_ve") or "")[:60]))
-            elif e["tipo"] == "local":
-                items.append("%s %s %s" % (e["hora"][:5], e.get("que", ""), (e.get("titulo") or "")[:40]))
+            if e["type"] == "review" and e["verdict"] not in ("focused", "doubtful"):
+                items.append("%s %s (%s)" % (e["time"][:5], label("verdict", e["verdict"]), (e.get("screen_sees") or "")[:60]))
+            elif e["type"] == "local":
+                items.append("%s %s %s" % (e["time"][:5], label("what", e.get("what", "")), (e.get("title") or "")[:40]))
         return items
 
     def run_quiz(self):
@@ -971,7 +990,7 @@ class Watcher:
         if len(self.captures) == 0 and not self.topic:
             log.warning(tr("Sin capturas ni resumen: no hay evaluación", "No captures or summary: no quiz"))
             return [], [], None
-        if not preference("evaluacion", True):
+        if not preference("quiz", True):
             log.info(tr("Evaluación desactivada en la app", "Quiz disabled in the app"))
             return [], [], None
         n = 6
@@ -979,9 +998,9 @@ class Watcher:
             n = 4
         if self.origin == "superproductivity":
             spcfg = self.cfg.get("superproductivity", {})
-            if not spcfg.get("evaluacion", True):
+            if not spcfg.get("quiz", True):
                 return [], [], None
-            n = spcfg.get("preguntas", 3)
+            n = spcfg.get("questions", 3)
         self.actions.notify("Vigilante", tr("Terminó la clase. Preparando tu evaluación...", "The lesson is over. Preparing your quiz..."))
         chosen = synthesis.pick_evenly(self.captures, 12)
         gen, info = synthesis.generate_quiz(self.cfg, self.lesson, self.topic, self.points, chosen,
@@ -990,9 +1009,9 @@ class Watcher:
         if gen is None:
             log.warning(tr("No se pudo generar la evaluación: %s", "Could not generate the quiz: %s"), info["error"])
             return [], [], None
-        questions = gen["preguntas"]
-        input_path = os.path.join(self.session.folder, "evaluacion_preguntas.json")
-        output_path = os.path.join(self.session.folder, "evaluacion_respuestas.json")
+        questions = gen["questions"]
+        input_path = os.path.join(self.session.folder, "quiz_questions.json")
+        output_path = os.path.join(self.session.folder, "quiz_answers.json")
         with open(input_path, "w") as f:
             json.dump(questions, f, ensure_ascii=False, indent=1)
         gui = os.path.join(os.path.dirname(os.path.abspath(__file__)), "evaluation_gui.py")
@@ -1002,8 +1021,8 @@ class Watcher:
             with open(output_path) as f:
                 answers = json.load(f)
         if len([r for r in answers if r]) == 0:
-            self.session.add_event("trampa", motivo=tr("cerró la evaluación sin responder", "closed the quiz without answering"))
-            self.stats["trampas"] = self.stats["trampas"] + 1
+            self.session.add_event("cheat", reason=tr("cerró la evaluación sin responder", "closed the quiz without answering"))
+            self.stats["cheats"] = self.stats["cheats"] + 1
 
         summary = tr("concentrado %s; distracciones: %s", "focused %s; distractions: %s") % (
             report.focus_percent_text(self.stats), "; ".join(self.distractions_text()) or tr("ninguna", "none"))
@@ -1014,23 +1033,23 @@ class Watcher:
             return questions, answers, None
 
         # Remember his typical distractions for the next classes
-        with open(os.path.join(self.base_folder, "distracciones_tipicas.txt"), "w") as f:
-            f.write(grading["distracciones_tipicas"])
+        with open(os.path.join(self.base_folder, "typical_distractions.txt"), "w") as f:
+            f.write(grading["typical_distractions"])
 
         detail = []
         i = 0
         while i < len(questions):
-            r = grading["resultados"][i] if i < len(grading["resultados"]) else {"puntaje": 0, "explicacion": ""}
-            detail.append({"enunciado": questions[i]["enunciado"],
-                            "respuesta": answers[i] if i < len(answers) else "",
-                            "puntaje": r["puntaje"], "explicacion": r["explicacion"]})
+            r = grading["results"][i] if i < len(grading["results"]) else {"score": 0, "explanation": ""}
+            detail.append({"statement": questions[i]["statement"],
+                            "answer": answers[i] if i < len(answers) else "",
+                            "score": r["score"], "explanation": r["explanation"]})
             i = i + 1
-        path = os.path.join(self.session.folder, "evaluacion_resultado.json")
+        path = os.path.join(self.session.folder, "quiz_result.json")
         with open(path, "w") as f:
-            json.dump({"nota": grading["nota"], "comentario_nota": grading["comentario_nota"],
-                       "comentario_patrones": grading["comentario_patrones"], "detalle": detail},
+            json.dump({"grade": grading["grade"], "grade_comment": grading["grade_comment"],
+                       "patterns_comment": grading["patterns_comment"], "detail": detail},
                       f, ensure_ascii=False, indent=1)
-        self.session.add_event("evaluacion", nota=grading["nota"])
+        self.session.add_event("quiz", grade=grading["grade"])
         subprocess.Popen(["/usr/bin/python3", gui, "result", path], start_new_session=True)
         return questions, answers, grading
 
@@ -1067,21 +1086,21 @@ class Watcher:
             if job is not None:
                 self.job = job
                 self.future = self.pool.submit(review.run_review, self.cfg, job["ctx"],
-                                               job["pantalla"], job["camara"], False,
-                                               job["evidencia"])
+                                               job["screen"], job["camera"], False,
+                                               job["evidence"])
         time.sleep(tick)
 
     # ------------------------------------------------------------------ loop
     def run(self):
-        log.info(tr("Clase: %s (hasta %s). Carpeta: %s", "Lesson: %s (until %s). Folder: %s"), self.lesson["materia"],
+        log.info(tr("Clase: %s (hasta %s). Carpeta: %s", "Lesson: %s (until %s). Folder: %s"), self.lesson["subject"],
                  self.end_time.strftime("%H:%M"), self.session.folder)
-        self.session.add_event("inicio", materia=self.lesson["materia"], test=self.test_mode)
-        self.actions.notify("Vigilante", tr("Empieza %s. Te estoy mirando.", "%s starts. I am watching you.") % self.lesson["materia"])
-        tick = self.cfg["general"]["tick_segundos"]
+        self.session.add_event("start", subject=self.lesson["subject"], test=self.test_mode)
+        self.actions.notify("Vigilante", tr("Empieza %s. Te estoy mirando.", "%s starts. I am watching you.") % self.lesson["subject"])
+        tick = self.cfg["general"]["tick_seconds"]
         # Study sessions: camera open, sample every few seconds. Classes: open/close, less often.
-        sampling = self.cfg["camara"].get("muestreo_segundos", 3)
+        sampling = self.cfg["camera"].get("sample_seconds", 3)
         if self.origin != "superproductivity":
-            sampling = self.cfg["camara"].get("muestreo_segundos_clase", 10)
+            sampling = self.cfg["camera"].get("sample_seconds_lesson", 10)
         camera_every = max(1, round(sampling / tick))
 
         # Study session: ask how long he commits to study
@@ -1090,9 +1109,9 @@ class Watcher:
             if choice is None:
                 choice = planmod.request_from_app()
             if choice is None:
-                choice = planmod.ask("start", self.lesson["materia"])
-            if choice is None or choice.get("tipo") == "terminar":
-                choice = {"tipo": "pomodoro", "cantidad": 1}
+                choice = planmod.ask("start", self.lesson["subject"])
+            if choice is None or choice.get("type") == "finish":
+                choice = {"type": "pomodoro", "count": 1}
                 log.info(tr("Sin respuesta: uso 1 pomodoro", "No answer: using 1 pomodoro"))
             self.plan = planmod.Plan(choice, self.cfg)
             log.info(tr("Plan: %s %s", "Plan: %s %s"), planmod.describe(choice), self.plan.blocks)
@@ -1103,11 +1122,11 @@ class Watcher:
         while True:
             if datetime.datetime.now() >= self.end_time:
                 break
-            if STOP["pedido"]:
+            if STOP["requested"]:
                 self.stopped = True
                 self.sp_end = tr("detenido por el usuario", "stopped by the user")
                 log.warning(tr("Detenido por el usuario", "Stopped by the user"))
-                self.session.add_event("sistema", que="detenido_por_usuario")
+                self.session.add_event("system", what="stopped_by_user")
                 break
 
             # Study session driven by Super Productivity: follow its state
@@ -1125,7 +1144,7 @@ class Watcher:
                 # A focus block only counts while SP lets us watch; a break block runs on the
                 # wall clock (pausing SP during our break must not freeze the break)
                 time_counted = 0.0
-                if self.plan.block_kind() == "descanso":
+                if self.plan.block_kind() == "break":
                     time_counted = step_t
                     active = False
                 else:
@@ -1153,20 +1172,20 @@ class Watcher:
         self.finish()
 
     def finish(self):
-        self.stats["fin_sp"] = self.sp_end
-        self.stats["descansos_extendidos"] = self.extended_breaks
-        self.stats["musica_vistas"] = self.music_seen
+        self.stats["sp_end"] = self.sp_end
+        self.stats["extended_breaks"] = self.extended_breaks
+        self.stats["music_seen"] = self.music_seen
         if self.plan is not None:
             self.stats["plan"] = planmod.describe(self.plan.choice)
-            self.stats["plan_resumen"] = self.plan.summary()
-            self.stats["plan_cumplido"] = self.plan_done
-        self.session.add_event("fin", origen=self.origin, fin_sp=self.sp_end)
+            self.stats["plan_summary"] = self.plan.summary()
+            self.stats["plan_done"] = self.plan_done
+        self.session.add_event("end", origin=self.origin, sp_end=self.sp_end)
         # Last summary with the captures the periodic one did not see.
         # Run directly (the background pool is already shut down). Skipped if there
         # is no quiz, since only the quiz needs it (saves one Sonnet call).
         has_quiz = True
         if self.origin == "superproductivity":
-            has_quiz = self.cfg.get("superproductivity", {}).get("evaluacion", True)
+            has_quiz = self.cfg.get("superproductivity", {}).get("quiz", True)
         if has_quiz and not self.stopped and self.captures_synthesized < len(self.captures):
             new_captures = synthesis.pick_evenly(self.captures[self.captures_synthesized:], 6)
             self.captures_synthesized = len(self.captures)
@@ -1174,35 +1193,35 @@ class Watcher:
             res, info = synthesis.update_topic(self.cfg, self.lesson, self.topic, self.points, new_captures)
             self.log_call(info)
             if res is not None:
-                self.topic = res["tema"]
-                self.points = res["puntos_clave"]
-                self.session.add_event("sintesis", tema=self.topic, puntos=self.points)
+                self.topic = res["topic"]
+                self.points = res["key_points"]
+                self.session.add_event("synthesis", topic=self.topic, points=self.points)
         if self.stopped:
             questions, answers, grading = [], [], None
         else:
             questions, answers, grading = self.run_quiz()
         shutil.rmtree(self.session.tmp, ignore_errors=True)
         if not self.stopped:
-            self.stats["reparto"] = self.split_general()
+            self.stats["allocation"] = self.split_general()
         # End-of-session audit: Opus (app switch) or Sonnet reviews everything and tunes the system
-        if self.cfg["general"].get("auditoria", True) and preference("auditoria", True):
+        if self.cfg["general"].get("audit", True) and preference("audit", True):
             audit_text, audit_info = audit.audit(self.cfg, self.session, self.stats, self.captures_folder,
-                                                    preference("auditoria_opus", False))
+                                                    preference("audit_opus", False))
             if audit_info is not None:
                 self.log_call(audit_info)
-            self.stats["auditoria"] = audit_text
+            self.stats["audit"] = audit_text
         report_path = report.generate(self.session, self.stats, self.topic, self.points,
                                    questions, grading, answers)
         log.info(tr("Reporte: %s", "Report: %s"), report_path)
-        path = os.path.join(self.session.folder, "estadisticas.json")
+        path = os.path.join(self.session.folder, "stats.json")
         with open(path, "w") as f:
             json.dump(self.stats, f, indent=2, ensure_ascii=False)
         pct = report.focus_percent_text(self.stats)
         log.info(tr("Fin. Concentrado %s. Revisiones %d, salteos %d, llamadas %s, trampas %d.",
                  "End. Focused %s. Reviews %d, skips %d, calls %s, cheats %d."),
-                 pct, self.stats["revisiones"], self.stats["salteos"], self.stats["llamadas"],
-                 self.stats["trampas"])
-        self.actions.notify("Vigilante", tr("Terminó: %s. Concentrado %s.", "Finished: %s. Focused %s.") % (self.lesson["materia"], pct))
+                 pct, self.stats["reviews"], self.stats["skips"], self.stats["calls"],
+                 self.stats["cheats"])
+        self.actions.notify("Vigilante", tr("Terminó: %s. Concentrado %s.", "Finished: %s. Focused %s.") % (self.lesson["subject"], pct))
 
 
 def main():
@@ -1223,8 +1242,8 @@ def main():
                            "start a lesson with this subject RIGHT NOW (virtual lesson mode)"))
     p.add_argument("--description", "--descripcion", dest="description", default="",
                    help=tr("con --clase: de qué trata la materia", "with --lesson: what the subject is about"))
-    p.add_argument("--plan", help=tr('con --solo-sp: plan ya elegido, ej {"tipo":"pomodoro","cantidad":2}',
-                                    'with --sp-only: already chosen plan, e.g. {"tipo":"pomodoro","cantidad":2}'))
+    p.add_argument("--plan", help=tr('con --solo-sp: plan ya elegido, ej {"type":"pomodoro","count":2}',
+                                    'with --sp-only: already chosen plan, e.g. {"type":"pomodoro","count":2}'))
     p.add_argument("--once", "--una-vez", dest="once", action="store_true",
                    help=tr("terminar después de una sesión", "finish after one session"))
     a = p.parse_args()
@@ -1235,19 +1254,20 @@ def main():
     if a.lesson:
         # Virtual class started from the app: now, for --minutos
         lesson = cfgmod.test_lesson(a.minutes)
-        lesson["materia"] = a.lesson
-        lesson["descripcion"] = a.description or tr("Clase virtual por Google Meet.", "Virtual lesson on Google Meet.")
-        for c in cfg.get("clases", []):
-            if c["materia"] == a.lesson:
-                lesson["descripcion"] = c.get("descripcion", lesson["descripcion"])
-                if c.get("modelo_evaluacion"):
-                    lesson["modelo_evaluacion"] = c["modelo_evaluacion"]
+        lesson["subject"] = a.lesson
+        lesson["description"] = a.description or tr("Clase virtual por Google Meet.", "Virtual lesson on Google Meet.")
+        for c in cfg.get("lessons", []):
+            if c["subject"] == a.lesson:
+                lesson["description"] = c.get("description", lesson["description"])
+                if c.get("quiz_model"):
+                    lesson["quiz_model"] = c["quiz_model"]
         Watcher(cfg, lesson, False, not a.no_punishments).run()
-        write_state({"estado": "terminado"})
+        write_state({"state": "finished"})
         return
     plan_cli = None
     if a.plan:
-        plan_cli = json.loads(a.plan)
+        # Old Spanish plans ({"tipo": ...}) are accepted too
+        plan_cli = compat.upgrade(json.loads(a.plan))
 
     if a.test:
         lesson = cfgmod.test_lesson(a.minutes)
@@ -1257,8 +1277,8 @@ def main():
     # Real mode: wait for a class from the schedule or a Super Productivity focus session
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(name)-10s %(message)s")
     spcfg = cfg.get("superproductivity", {})
-    use_sp = spcfg.get("activo", False) or a.sp_only
-    log.info(tr("Esperando: %d clases en el horario%s", "Waiting: %d lessons in the schedule%s"), len(cfg.get("clases", [])),
+    use_sp = spcfg.get("enabled", False) or a.sp_only
+    log.info(tr("Esperando: %d clases en el horario%s", "Waiting: %d lessons in the schedule%s"), len(cfg.get("lessons", [])),
              tr(", y sesiones de foco de Super Productivity", ", and Super Productivity focus sessions") if use_sp else "")
     real = not a.no_punishments
     # Only a play/focus that starts AFTER the watcher is launched counts (so "Detener" + relaunch
@@ -1271,25 +1291,25 @@ def main():
         if lesson is None and use_sp:
             mode, minutes, limit, state = sp.watch_state(cfg)
             # Do not restart on the same tracking/focus that just ended: it needs a new play or focus
-            is_new = max(state.get("trackeando_desde") or 0, state.get("foco_desde") or 0) > last_end \
+            is_new = max(state.get("tracking_since") or 0, state.get("focus_since") or 0) > last_end \
                 if state else False
-            if mode == "vigilar" and is_new and sp.counts_for_session(cfg, state.get("tarea")):
-                lesson = sp.lesson_from_task(state.get("tarea"), state.get("duracion_min"))
-                log.info(tr("Super Productivity: empieza a vigilar (%s)", "Super Productivity: starting to watch (%s)"), lesson["materia"])
-        if STOP["pedido"]:
+            if mode == "watch" and is_new and sp.counts_for_session(cfg, state.get("task")):
+                lesson = sp.lesson_from_task(state.get("task"), state.get("duration_min"))
+                log.info(tr("Super Productivity: empieza a vigilar (%s)", "Super Productivity: starting to watch (%s)"), lesson["subject"])
+        if STOP["requested"]:
             break
         if lesson is not None:
             Watcher(cfg, lesson, False, real, plan_cli).run()
             plan_cli = None
             last_end = time.time() * 1000
-            if a.once or STOP["pedido"]:
+            if a.once or STOP["requested"]:
                 break
             # Do not restart right away on the same SP state
             time.sleep(5)
         else:
-            write_state({"estado": "esperando", "modo": "superproductivity" if a.sp_only else "horario"})
+            write_state({"state": "waiting", "mode": "superproductivity" if a.sp_only else "schedule"})
             time.sleep(5)
-    write_state({"estado": "terminado"})
+    write_state({"state": "finished"})
 
 
 if __name__ == "__main__":

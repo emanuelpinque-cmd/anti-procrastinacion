@@ -2,11 +2,12 @@
 
 YOLOX gives raw detections. From them we build a few numbers ("features") and a small
 logistic regression decides "phone in use: yes/no". It learns from:
-  - photos labeled by hand   (models/dataset/celular, models/dataset/sin_celular)
-  - every Claude review      (Haiku answers celular_en_mano: true/false for that photo)
+  - photos labeled by hand   (models/dataset/phone, models/dataset/no_phone)
+  - every Claude review      (Haiku answers phone_in_hand: true/false for that photo)
 so false alarms (phone lying on the desk, a dark object...) are learned and stop triggering.
 
-Files (not in git): models/aprendizaje/ejemplos.jsonl, models/aprendizaje/filtro_celular.json
+Files (not in git): models/learning/examples.jsonl, models/learning/phone_filter.json
+(the old Spanish names, models/aprendizaje/..., are still read if they exist; they are never modified)
 
     uv run python -m vigilante.learning import   # load the labeled photo folders
     uv run python -m vigilante.learning train    # train and show the accuracy
@@ -21,17 +22,22 @@ import time
 
 import numpy as np
 
-from .i18n import tr
+from . import compat
+from .i18n import language, tr
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA_DIR = os.path.join(ROOT, "models", "aprendizaje")
-EXAMPLES_FILE = os.path.join(DATA_DIR, "ejemplos.jsonl")
-IMPORTED_FILE = os.path.join(DATA_DIR, "importadas.txt")   # photos already turned into examples
+DATA_DIR = os.path.join(ROOT, "models", "learning")
+EXAMPLES_FILE = os.path.join(DATA_DIR, "examples.jsonl")
+IMPORTED_FILE = os.path.join(DATA_DIR, "imported.txt")   # photos already turned into examples
 POPUP = os.path.join(ROOT, "vigilante", "popup.py")
-MODEL_FILE = os.path.join(DATA_DIR, "filtro_celular.json")
+MODEL_FILE = os.path.join(DATA_DIR, "phone_filter.json")
 
-FEATURE_NAMES = ["celular_max", "celular_suma", "n_celulares", "dentro_persona", "altura_en_persona",
-           "tamano_rel", "persona_max"]
+FEATURE_NAMES = ["phone_max", "phone_sum", "n_phones", "inside_person", "height_in_person",
+           "rel_size", "person_max"]
+# Spanish names of the features, only to show them in Spanish in the status output
+FEATURE_NAMES_ES = {"phone_max": "celular_max", "phone_sum": "celular_suma", "n_phones": "n_celulares",
+                    "inside_person": "dentro_persona", "height_in_person": "altura_en_persona",
+                    "rel_size": "tamano_rel", "person_max": "persona_max"}
 
 COCO_PERSON = 0
 COCO_PHONE = 67
@@ -78,22 +84,37 @@ def features_from_detections(detections):
 def add_example(features, label, source, ref=None):
     """ref: name of the photo the example came from (so the audit can re-check it)."""
     os.makedirs(DATA_DIR, exist_ok=True)
-    d = {"f": [round(x, 4) for x in features], "y": int(label), "fuente": source, "ts": int(time.time())}
+    d = {"f": [round(x, 4) for x in features], "y": int(label), "source": source, "ts": int(time.time())}
     if ref:
         d["ref"] = ref
     with open(EXAMPLES_FILE, "a") as f:
         f.write(json.dumps(d) + "\n")
 
 
+def read_examples():
+    """All examples as dicts with English keys: the old Spanish file first, then the new one."""
+    return compat.read_jsonl_lines(EXAMPLES_FILE)
+
+
+def rewrite_examples(records):
+    """Write ALL examples (already upgraded records) to the new file. The old file is never touched."""
+    os.makedirs(DATA_DIR, exist_ok=True)
+    with open(EXAMPLES_FILE, "w") as f:
+        for d in records:
+            f.write(json.dumps(d) + "\n")
+
+
+def photo_path(session_folder, ref):
+    """Path of the photo an example came from (its `ref`), in a new or an old session folder."""
+    return compat.find(session_folder, "captures/" + ref)
+
+
 def load_examples():
     X = []
     y = []
-    if os.path.exists(EXAMPLES_FILE):
-        with open(EXAMPLES_FILE) as f:
-            for line in f:
-                d = json.loads(line)
-                X.append(d["f"])
-                y.append(d["y"])
+    for d in read_examples():
+        X.append(d["f"])
+        y.append(d["y"])
     return np.array(X, dtype=np.float64), np.array(y, dtype=np.float64)
 
 
@@ -126,7 +147,7 @@ def _predict(X, w, b, mean, std):
 
 def train(min_examples=20, threshold=0.6):
     """Train the filter and compare it, with 5-fold cross-validation (photos it did not see),
-    against the plain rule. The filter is used only if it wins ("usar": true).
+    against the plain rule. The filter is used only if it wins ("use": true).
     Returns the saved model dict, or None if there is not enough data."""
     X, y = load_examples()
     if len(y) < min_examples or y.sum() == 0 or y.sum() == len(y):
@@ -146,11 +167,11 @@ def train(min_examples=20, threshold=0.6):
     w, b, mean, std = _fit(X, y)
     accuracy = float(((_predict(X, w, b, mean, std) >= threshold) == (y == 1)).mean())
     # Keys of this dict are the persisted model format
-    model = {"w": w.tolist(), "b": float(b), "media": mean.tolist(), "desv": std.tolist(),
-             "n": int(len(y)), "positivos": int(y.sum()), "acierto": round(accuracy, 3),
-             "acierto_cv": round(cv_accuracy, 3), "acierto_regla": round(rule_accuracy, 3),
-             "usar": cv_accuracy > rule_accuracy,
-             "nombres": FEATURE_NAMES, "ts": int(time.time())}
+    model = {"w": w.tolist(), "b": float(b), "mean": mean.tolist(), "std": std.tolist(),
+             "n": int(len(y)), "positives": int(y.sum()), "accuracy": round(accuracy, 3),
+             "accuracy_cv": round(cv_accuracy, 3), "rule_accuracy": round(rule_accuracy, 3),
+             "use": cv_accuracy > rule_accuracy,
+             "names": FEATURE_NAMES, "ts": int(time.time())}
     os.makedirs(DATA_DIR, exist_ok=True)
     with open(MODEL_FILE, "w") as f:
         json.dump(model, f, indent=1)
@@ -165,19 +186,16 @@ class PhoneFilter:
         self.reload()
 
     def reload(self):
-        try:
-            with open(MODEL_FILE) as f:
-                self.model = json.load(f)
-        except (OSError, json.JSONDecodeError):
-            self.model = None
+        # New file name, or the old one (filtro_celular.json) if the new one does not exist yet
+        self.model = compat.read_json(MODEL_FILE, None)
 
     def is_ready(self):
         """True only if the trained filter beats the plain rule on unseen photos."""
-        return self.model is not None and self.model.get("usar", False)
+        return self.model is not None and self.model.get("use", False)
 
     def probability(self, features):
         m = self.model
-        z = (np.array(features) - np.array(m["media"])) / np.array(m["desv"])
+        z = (np.array(features) - np.array(m["mean"])) / np.array(m["std"])
         return float(1 / (1 + np.exp(-(z @ np.array(m["w"]) + m["b"]))))
 
 
@@ -187,13 +205,17 @@ def import_folders():
     from .detector import Detector, default_model_path
     det = Detector(default_model_path(), 0.15)
     already = set()
-    if os.path.exists(IMPORTED_FILE):
-        with open(IMPORTED_FILE) as f:
-            already = set(line.strip() for line in f)
+    # Old and new log of imported photos (the keys keep the folder name the photo was found in)
+    for log_path in (os.path.join(ROOT, compat.old_name("models/learning/imported.txt")), IMPORTED_FILE):
+        if os.path.exists(log_path):
+            with open(log_path) as f:
+                already = already | set(line.strip() for line in f)
     total = 0
     os.makedirs(DATA_DIR, exist_ok=True)
     imported_log = open(IMPORTED_FILE, "a")
-    for folder, label in (("celular", 1), ("sin_celular", 0)):
+    # Each class has a new folder name and an old (Spanish) one: read both
+    folders = (("phone", 1), ("celular", 1), ("no_phone", 0), ("sin_celular", 0))
+    for folder, label in folders:
         path = os.path.join(ROOT, "models", "dataset", folder)
         if not os.path.isdir(path):
             continue
@@ -222,10 +244,10 @@ def photo_session(n=20, wait=8):
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     cam = Camera({}, keep_open=True)
-    steps = (("celular", tr("AGARRÁ EL CELULAR", "GRAB THE PHONE"),
+    steps = (("phone", tr("AGARRÁ EL CELULAR", "GRAB THE PHONE"),
               tr("Usalo como lo usás normalmente (mirándolo, escribiendo). En %d s saco %d fotos.",
                  "Use it the way you normally do (looking at it, typing). In %d s I take %d photos.") % (wait, n)),
-             ("sin_celular", tr("DEJÁ EL CELULAR", "PUT THE PHONE DOWN"),
+             ("no_phone", tr("DEJÁ EL CELULAR", "PUT THE PHONE DOWN"),
               tr("Dejalo sobre la mesa y trabajá normal (mirá la pantalla o escribí). En %d s saco %d fotos.",
                  "Leave it on the table and work normally (look at the screen or write). In %d s I take %d photos.") % (wait, n)))
     from .detector import Detector, default_model_path
@@ -236,7 +258,7 @@ def photo_session(n=20, wait=8):
         time.sleep(wait)
         p.terminate()
         # The sign stays on screen while the photos are taken
-        p = popup(2 if folder == "celular" else 1, title,
+        p = popup(2 if folder == "phone" else 1, title,
                   tr("Sacando fotos... no cambies hasta que se cierre este cartel.",
                      "Taking photos... do not change until this sign closes."))
         path = os.path.join(ROOT, "models", "dataset", folder)
@@ -246,7 +268,7 @@ def photo_session(n=20, wait=8):
             frame, error = cam.capture()
             if frame is not None:
                 save = True
-                if folder == "celular":
+                if folder == "phone":
                     # If the detector does not see any phone at all, he was probably not holding it
                     score = max([s for c, s, b in det.detect(frame) if c == COCO_PHONE] + [0.0])
                     if score < 0.15:
@@ -265,7 +287,7 @@ def photo_session(n=20, wait=8):
               "Done: %d new photos (%d discarded: the phone was not visible).") % (new_photos, discarded)
     if model:
         text = text + tr(" Filtro reentrenado con %d ejemplos (acierto %d%%).",
-                         " Filter retrained with %d examples (accuracy %d%%).") % (model["n"], round(model["acierto"] * 100))
+                         " Filter retrained with %d examples (accuracy %d%%).") % (model["n"], round(model["accuracy"] * 100))
     subprocess.Popen(["notify-send", "-a", "Vigilante", tr("Sesión de fotos", "Photo session"), text])
     print(text)
     return text
@@ -292,9 +314,11 @@ if __name__ == "__main__":
                      "regla simple %.0f%% -> se usa %s",
                      "trained with %d examples (%d with phone). Accuracy on unseen photos: filter %.0f%%, "
                      "plain rule %.0f%% -> using %s")
-                  % (m["n"], m["positivos"], m["acierto_cv"] * 100, m["acierto_regla"] * 100,
-                     tr("el FILTRO", "the FILTER") if m["usar"] else tr("la REGLA", "the RULE")))
-            for name, weight in zip(m["nombres"], m["w"]):
+                  % (m["n"], m["positives"], m["accuracy_cv"] * 100, m["rule_accuracy"] * 100,
+                     tr("el FILTRO", "the FILTER") if m["use"] else tr("la REGLA", "the RULE")))
+            for name, weight in zip(m["names"], m["w"]):
+                if language() == "es":
+                    name = FEATURE_NAMES_ES.get(name, name)
                 print(tr("  %-18s peso %+.2f", "  %-18s weight %+.2f") % (name, weight))
     if command == "status":
         X, y = load_examples()
@@ -305,5 +329,5 @@ if __name__ == "__main__":
         else:
             print(tr("filtro %.0f%% vs regla %.0f%% (fotos no vistas, %d ejemplos) -> se usa %s",
                      "filter %.0f%% vs rule %.0f%% (unseen photos, %d examples) -> using %s") % (
-                f.model.get("acierto_cv", 0) * 100, f.model.get("acierto_regla", 0) * 100, f.model["n"],
+                f.model.get("accuracy_cv", 0) * 100, f.model.get("rule_accuracy", 0) * 100, f.model["n"],
                 tr("el FILTRO", "the FILTER") if f.is_ready() else tr("la REGLA", "the RULE")))

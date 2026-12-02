@@ -4,10 +4,11 @@ import datetime
 import os
 import tomllib
 
+from . import compat
 from . import i18n
 from .i18n import tr
 
-WEEKDAYS = ["lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo"]
+WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
 # Project root (folder that contains vigilante/)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -24,17 +25,18 @@ def load(path=None):
     if path is None:
         path = default_config_path()
     with open(path, "rb") as f:
-        cfg = tomllib.load(f)
+        cfg = compat.upgrade_config(tomllib.load(f))
     # Personal/local values (not in git) override the public config, section by section
+    # (both files are upgraded first, so a Spanish-keyed file can override an English-keyed one)
     local = os.path.join(os.path.dirname(path), "config.local.toml")
     if os.path.exists(local):
         with open(local, "rb") as f:
-            for section, values in tomllib.load(f).items():
+            for section, values in compat.upgrade_config(tomllib.load(f)).items():
                 if isinstance(values, dict) and isinstance(cfg.get(section), dict):
                     cfg[section].update(values)
                 else:
                     cfg[section] = values
-    cfg["_ruta"] = path
+    cfg["_path"] = path
     # Tweaks made by the end-of-session audit (kept apart, can be undone by deleting the file)
     from .audit import apply_adjustments
     cfg = apply_adjustments(cfg)
@@ -43,19 +45,33 @@ def load(path=None):
     return cfg
 
 
+def sessions_dirs(cfg):
+    """Folders that hold session folders: the configured one first (new sessions go there), then the
+    other known names ("sessions" / "sesiones"). Only the ones that exist, except the configured one."""
+    base = cfg.get("general", {}).get("sessions_folder", "sessions")
+    if not os.path.isabs(base):
+        base = os.path.join(ROOT, base)
+    dirs = [base]
+    for name in ("sessions", "sesiones"):
+        other = os.path.join(ROOT, name)
+        if other not in dirs and os.path.isdir(other):
+            dirs.append(other)
+    return dirs
+
+
 def _parse_time(text):
     h, m = text.split(":")
     return datetime.time(int(h), int(m))
 
 
 def current_lesson(cfg, now=None):
-    """Return the [[clases]] entry happening now, or None."""
+    """Return the [[lessons]] entry happening now, or None."""
     if now is None:
         now = datetime.datetime.now()
     day = WEEKDAYS[now.weekday()]
     time_of_day = now.time()
-    for c in cfg.get("clases", []):
-        if c["dia"] == day and _parse_time(c["inicio"]) <= time_of_day < _parse_time(c["fin"]):
+    for c in cfg.get("lessons", []):
+        if c["day"] == day and _parse_time(c["start"]) <= time_of_day < _parse_time(c["end"]):
             return c
     return None
 
@@ -65,12 +81,12 @@ def test_lesson(minutes=5):
     now = datetime.datetime.now()
     end = now + datetime.timedelta(minutes=minutes)
     return {
-        "dia": WEEKDAYS[now.weekday()],
-        "inicio": now.strftime("%H:%M"),
-        "fin": end.strftime("%H:%M"),
-        "fin_dt": end,
-        "materia": "Prueba",
-        "descripcion": tr("Clase simulada para probar el vigilante. El usuario debería estar "
+        "day": WEEKDAYS[now.weekday()],
+        "start": now.strftime("%H:%M"),
+        "end": end.strftime("%H:%M"),
+        "end_dt": end,
+        "subject": "Prueba",
+        "description": tr("Clase simulada para probar el vigilante. El usuario debería estar "
                           "mirando material de estudio o este proyecto.",
                           "Simulated class to test the watcher. The user should be "
                           "looking at study material or this project."),
@@ -79,7 +95,7 @@ def test_lesson(minutes=5):
 
 def lesson_end(lesson):
     """datetime when the class ends (today)."""
-    if "fin_dt" in lesson:
-        return lesson["fin_dt"]
+    if "end_dt" in lesson:
+        return lesson["end_dt"]
     today = datetime.date.today()
-    return datetime.datetime.combine(today, _parse_time(lesson["fin"]))
+    return datetime.datetime.combine(today, _parse_time(lesson["end"]))

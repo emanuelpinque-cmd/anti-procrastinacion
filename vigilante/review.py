@@ -11,24 +11,24 @@ from .i18n import tr
 
 log = logging.getLogger("review")
 
-VERDICTS = ["concentrado", "musica", "distraido", "ausente", "celular", "trampa", "dudoso"]
-ACTIONS = ["ninguna", "avisar", "cerrar_pestana", "cerrar_ventana", "matar"]
+VERDICTS = ["focused", "music", "distracted", "absent", "phone", "cheat", "doubtful"]
+ACTIONS = ["none", "warn", "close_tab", "close_window", "kill"]
 
-# Property names are the persisted verdict format: they stay as they are
+# Property names and enum values are the persisted verdict format (English)
 SCHEMA = {
     "type": "object",
     "properties": {
-        "veredicto": {"type": "string", "enum": VERDICTS},
-        "confianza": {"type": "number", "minimum": 0, "maximum": 1},
-        "pantalla_ve": {"type": "string"},
-        "camara_ve": {"type": "string"},
-        "explicacion": {"type": "string"},
-        "accion": {"type": "string", "enum": ACTIONS},
-        "mensaje": {"type": "string"},
-        "ventana_culpable": {"type": "integer", "minimum": -1},
-        "celular_en_mano": {"type": "boolean"},
+        "verdict": {"type": "string", "enum": VERDICTS},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "screen_sees": {"type": "string"},
+        "camera_sees": {"type": "string"},
+        "explanation": {"type": "string"},
+        "action": {"type": "string", "enum": ACTIONS},
+        "message": {"type": "string"},
+        "culprit_window": {"type": "integer", "minimum": -1},
+        "phone_in_hand": {"type": "boolean"},
     },
-    "required": ["veredicto", "confianza", "pantalla_ve", "camara_ve", "celular_en_mano", "explicacion", "accion", "mensaje", "ventana_culpable"],
+    "required": ["verdict", "confidence", "screen_sees", "camera_sees", "phone_in_hand", "explanation", "action", "message", "culprit_window"],
 }
 
 
@@ -52,12 +52,12 @@ material del tema). Un video de YouTube SOBRE EL TEMA de la clase está bien; de
 dibujo de anime y una canción acelerada; el título suele decir "Nightcore", "lyrics", "AMV", \
 "mix", "playlist", el nombre de un artista o canción). Eso es MÚSICA, no un video para mirar.
   * Si YouTube con música está abierto pero él está trabajando en otra cosa (otra ventana \
-enfocada, mirando su material) -> "concentrado" (la música de fondo está permitida).
+enfocada, mirando su material) -> "focused" (la música de fondo está permitida).
   * Si está EN YouTube eligiendo o cambiando de canción (buscador, recomendaciones, lista de \
-música) y lo que mira es música -> "musica" (no es distracción grave; el sistema lo tolera una vez).
+música) y lo que mira es música -> "music" (no es distracción grave; el sistema lo tolera una vez).
   * Si mira videos que NO son música (Shorts, gameplay, noticias, comentarios, etc.) -> \
-"distraido", aunque haya empezado buscando música.
-- Mirar hacia abajo para escribir en papel está bien; usar el celular no (celular).
+"distracted", aunque haya empezado buscando música.
+- Mirar hacia abajo para escribir en papel está bien; usar el celular no (phone).
 - Ausente: no hay nadie frente a la cámara.
 - Trampa: intentos de engañarte: foto o pantalla puesta frente a la cámara, cámara tapada, Meet \
 usado de fachada mientras mira otra cosa (otra ventana chica, otro monitor, el celular), etc.
@@ -65,16 +65,16 @@ usado de fachada mientras mira otra cosa (otra ventana chica, otro monitor, el c
 La cámara está de costado y la habitación puede estar oscura: no castigues solo porque la cara \
 se ve de perfil o con poca luz. Si la foto es demasiado oscura para decidir, decidí con la pantalla.
 
-Acción recomendada: ninguna, avisar, cerrar_pestana (distracción en el navegador), \
-cerrar_ventana (otra app) o matar (reincidencia grave). \
-pantalla_ve y camara_ve: qué ves en cada imagen, en pocas palabras (máximo 15 palabras cada una).
-explicacion: máximo 30 palabras.
-celular_en_mano: true solo si en alguna foto de la cámara (la actual o la de evidencia) se ve que \
+Acción recomendada: none, warn, close_tab (distracción en el navegador), \
+close_window (otra app) o kill (reincidencia grave). \
+screen_sees y camera_sees: qué ves en cada imagen, en pocas palabras (máximo 15 palabras cada una).
+explanation: máximo 30 palabras.
+phone_in_hand: true solo si en alguna foto de la cámara (la actual o la de evidencia) se ve que \
 está agarrando o usando un celular (no cuenta si está apoyado en la mesa sin usar). Si hay foto de \
 evidencia, respondé sobre ESA foto. Se usa para entrenar el detector local.
-ventana_culpable: el número [N] de la lista de ventanas visibles que es la distracción (OJO: \
+culprit_window: el número [N] de la lista de ventanas visibles que es la distracción (OJO: \
 no siempre es la enfocada; con dos monitores o pantalla dividida puede ser otra). -1 si no hay \
-ninguna ventana culpable (celular, ausente, concentrado, musica).
+ninguna ventana culpable (phone, absent, focused, music).
 El mensaje es para él, en español rioplatense: directo, agresivo y desafiante (sin insultos), \
 máximo 3 oraciones. Tiene que:
 1. decirle concretamente qué estás viendo (el contenido de la pantalla o de la cámara), y
@@ -102,12 +102,12 @@ material of the topic). A YouTube video ABOUT THE TOPIC of the lesson is fine; a
 drawing and a sped-up song; the title usually says "Nightcore", "lyrics", "AMV", \
 "mix", "playlist", the name of an artist or song). That is MUSIC, not a video to watch.
   * If YouTube with music is open but he is working on something else (another window \
-focused, looking at his material) -> "concentrado" (background music is allowed).
+focused, looking at his material) -> "focused" (background music is allowed).
   * If he is ON YouTube choosing or changing a song (search box, recommendations, music \
-list) and what he looks at is music -> "musica" (not a serious distraction; the system tolerates it once).
+list) and what he looks at is music -> "music" (not a serious distraction; the system tolerates it once).
   * If he watches videos that are NOT music (Shorts, gameplay, news, comments, etc.) -> \
-"distraido", even if he started by looking for music.
-- Looking down to write on paper is fine; using the phone is not (celular).
+"distracted", even if he started by looking for music.
+- Looking down to write on paper is fine; using the phone is not (phone).
 - Absent: nobody in front of the camera.
 - Cheating: attempts to fool you: a photo or screen held in front of the camera, covered camera, Meet \
 used as a front while he looks at something else (another small window, another monitor, the phone), etc.
@@ -115,16 +115,16 @@ used as a front while he looks at something else (another small window, another 
 The camera is on the side and the room may be dark: do not punish only because the face \
 shows in profile or with little light. If the photo is too dark to decide, decide with the screen.
 
-Recommended action: ninguna, avisar, cerrar_pestana (distraction in the browser), \
-cerrar_ventana (another app) or matar (serious repeat offense). \
-pantalla_ve and camara_ve: what you see in each image, in few words (at most 15 words each).
-explicacion: at most 30 words.
-celular_en_mano: true only if in any camera photo (the current one or the evidence one) he is seen \
+Recommended action: none, warn, close_tab (distraction in the browser), \
+close_window (another app) or kill (serious repeat offense). \
+screen_sees and camera_sees: what you see in each image, in few words (at most 15 words each).
+explanation: at most 30 words.
+phone_in_hand: true only if in any camera photo (the current one or the evidence one) he is seen \
 holding or using a phone (it does not count if it is lying on the table unused). If there is an \
 evidence photo, answer about THAT photo. It is used to train the local detector.
-ventana_culpable: the number [N] in the list of visible windows that is the distraction (CAREFUL: \
+culprit_window: the number [N] in the list of visible windows that is the distraction (CAREFUL: \
 it is not always the focused one; with two monitors or a split screen it can be another). -1 if there is \
-no culprit window (phone, absent, concentrado, musica).
+no culprit window (phone, absent, focused, music).
 The message is for him, in English: direct, aggressive and defiant (no insults), \
 at most 3 sentences. It must:
 1. tell him concretely what you are seeing (the content of the screen or the camera), and
@@ -139,41 +139,41 @@ Answer only with the requested JSON.""")
 def build_context(ctx):
     """Compact text context. ctx is a dict built by the orchestrator."""
     lines = []
-    lines.append(tr("Materia: %s. %s", "Subject: %s. %s") % (ctx["materia"], ctx["descripcion"]))
+    lines.append(tr("Materia: %s. %s", "Subject: %s. %s") % (ctx["subject"], ctx["description"]))
     if ctx.get("sp"):
         lines.append(ctx["sp"])
     if ctx.get("plan"):
         lines.append(ctx["plan"])
-    if ctx.get("tema"):
-        lines.append(tr("Tema de la clase de hoy (hasta ahora): ", "Topic of today's lesson (so far): ") + ctx["tema"])
+    if ctx.get("topic"):
+        lines.append(tr("Tema de la clase de hoy (hasta ahora): ", "Topic of today's lesson (so far): ") + ctx["topic"])
     lines.append(tr("Hora: %s. Minutos de clase transcurridos: %d.", "Time: %s. Lesson minutes elapsed: %d.")
-                 % (ctx["hora"], ctx["minutos"]))
+                 % (ctx["time"], ctx["minutes"]))
     lines.append(tr("Ventanas visibles (la [0] es la enfocada):", "Visible windows ([0] is the focused one):"))
     i = 0
-    for v in ctx["ventanas"]:
+    for v in ctx["windows"]:
         lines.append(tr("  [%d] %s %r (monitor %d, lista: %s)", "  [%d] %s %r (monitor %d, list: %s)")
-                     % (i, v["clase"], v["titulo"][:90], v["monitor"], v["clasificacion"]))
+                     % (i, v["window_class"], v["title"][:90], v["monitor"], v["classification"]))
         i = i + 1
-    if ctx.get("camara_nota"):
-        lines.append(tr("Cámara: ", "Camera: ") + ctx["camara_nota"])
-    if ctx.get("historial"):
-        lines.append(tr("Últimas revisiones: ", "Latest reviews: ") + ctx["historial"])
-    if ctx.get("eventos_locales"):
-        lines.append(tr("Eventos locales recientes: ", "Recent local events: ") + ctx["eventos_locales"])
-    if ctx.get("tipicas"):
-        lines.append(tr("Sus distracciones típicas en clases anteriores: ", "His typical distractions in previous lessons: ") + ctx["tipicas"])
+    if ctx.get("camera_note"):
+        lines.append(tr("Cámara: ", "Camera: ") + ctx["camera_note"])
+    if ctx.get("history"):
+        lines.append(tr("Últimas revisiones: ", "Latest reviews: ") + ctx["history"])
+    if ctx.get("local_events"):
+        lines.append(tr("Eventos locales recientes: ", "Recent local events: ") + ctx["local_events"])
+    if ctx.get("typical"):
+        lines.append(tr("Sus distracciones típicas en clases anteriores: ", "His typical distractions in previous lessons: ") + ctx["typical"])
     personal = ctx.get("personal", {})
     if personal:
-        lines.append(tr("Sobre él: ", "About him: ") + personal.get("quien", ""))
-        if personal.get("objetivos"):
-            lines.append(tr("Sus objetivos: ", "His goals: ") + "; ".join(personal["objetivos"]))
-        if personal.get("proximas_fechas"):
-            lines.append(tr("Próximas fechas: ", "Upcoming dates: ") + "; ".join(personal["proximas_fechas"]))
-        if personal.get("debilidades"):
-            lines.append(tr("Sus debilidades conocidas: ", "His known weaknesses: ") + ", ".join(personal["debilidades"]))
-    lines.append(tr("Reincidencias en esta clase: %d.", "Repeat offenses in this lesson: %d.") % ctx["reincidencias"])
+        lines.append(tr("Sobre él: ", "About him: ") + personal.get("who", ""))
+        if personal.get("goals"):
+            lines.append(tr("Sus objetivos: ", "His goals: ") + "; ".join(personal["goals"]))
+        if personal.get("next_dates"):
+            lines.append(tr("Próximas fechas: ", "Upcoming dates: ") + "; ".join(personal["next_dates"]))
+        if personal.get("weaknesses"):
+            lines.append(tr("Sus debilidades conocidas: ", "His known weaknesses: ") + ", ".join(personal["weaknesses"]))
+    lines.append(tr("Reincidencias en esta clase: %d.", "Repeat offenses in this lesson: %d.") % ctx["strikes"])
     # So the message matches what will really happen
-    next_strike = ctx["reincidencias"] + 1
+    next_strike = ctx["strikes"] + 1
     if next_strike == 1:
         punishment = tr("solo un popup de aviso (todavía no se cierra nada)", "just a warning popup (nothing is closed yet)")
     elif next_strike == 2:
@@ -209,38 +209,38 @@ def run_review(cfg, ctx, screen_path, camera_path, force_sonnet=False, evidence=
     """Haiku first; Sonnet if doubtful, low confidence, cheating or before a strong punishment.
 
     Returns (final_result_or_None, list_of_call_infos).
-    final_result gets an extra key "modelo" with who had the last word.
+    final_result gets an extra key "model" with who had the last word.
     """
-    models = cfg["modelos"]
-    timeout = models.get("timeout_segundos", 90)
-    threshold = cfg["umbrales"]["confianza_minima"]
+    models = cfg["models"]
+    timeout = models.get("timeout_seconds", 90)
+    threshold = cfg["thresholds"]["min_confidence"]
     text = build_context(ctx)
     calls = []
 
-    haiku, info = claude_cli.ask(models["rutina"], system_prompt(), text,
+    haiku, info = claude_cli.ask(models["routine"], system_prompt(), text,
                                  _images(screen_path, camera_path, evidence), SCHEMA, timeout,
-                                 models.get("effort_rutina", ""))
-    info["nivel"] = 1
+                                 models.get("effort_routine", ""))
+    info["level"] = 1
     calls.append(info)
     if haiku is None:
         log.warning(tr("Haiku falló: %s", "Haiku failed: %s"), info["error"])
         return None, calls
-    haiku["modelo"] = models["rutina"]
-    log.info("Haiku: %s (%.2f) %s", haiku["veredicto"], haiku["confianza"], haiku["explicacion"])
+    haiku["model"] = models["routine"]
+    log.info("Haiku: %s (%.2f) %s", haiku["verdict"], haiku["confidence"], haiku["explanation"])
 
     # Would this verdict lead to a strong punishment? (3rd time or more)
-    strong_punishment = haiku["veredicto"] not in ("concentrado", "dudoso") and ctx["reincidencias"] >= 2
+    strong_punishment = haiku["verdict"] not in ("focused", "doubtful") and ctx["strikes"] >= 2
     # Phone seen only in the evidence photo (not now): a second opinion before punishing
-    only_evidence = evidence is not None and haiku["veredicto"] == "celular"
+    only_evidence = evidence is not None and haiku["verdict"] == "phone"
 
     escalate = False
     if force_sonnet:
         escalate = True
-    elif haiku["veredicto"] == "dudoso":
+    elif haiku["verdict"] == "doubtful":
         escalate = True
-    elif haiku["confianza"] < threshold:
+    elif haiku["confidence"] < threshold:
         escalate = True
-    elif haiku["veredicto"] == "trampa":
+    elif haiku["verdict"] == "cheat":
         escalate = True
     elif strong_punishment:
         escalate = True
@@ -254,19 +254,19 @@ def run_review(cfg, ctx, screen_path, camera_path, force_sonnet=False, evidence=
                       "Vos tenés la última palabra: revisá las imágenes con cuidado.",
                       "\n\nA first quick review (another model) said: %s, confidence %.2f, \"%s\". "
                       "You have the last word: check the images carefully.") % (
-        haiku["veredicto"], haiku["confianza"], haiku["explicacion"])
-    sonnet, info2 = claude_cli.ask(models["escalamiento"], system_prompt(), text2,
+        haiku["verdict"], haiku["confidence"], haiku["explanation"])
+    sonnet, info2 = claude_cli.ask(models["escalation"], system_prompt(), text2,
                                    _images(screen_path, camera_path, evidence), SCHEMA, timeout,
-                                   models.get("effort_escalamiento", ""))
-    info2["nivel"] = 2
+                                   models.get("effort_escalation", ""))
+    info2["level"] = 2
     calls.append(info2)
     if sonnet is None:
         # Sonnet failed: keep Haiku's verdict, but never punish hard on Haiku alone
         log.warning(tr("Sonnet falló: %s. Me quedo con Haiku sin castigo fuerte.",
                        "Sonnet failed: %s. Keeping Haiku without a strong punishment."), info2["error"])
-        haiku["sin_confirmar"] = True
+        haiku["unconfirmed"] = True
         return haiku, calls
-    sonnet["modelo"] = models["escalamiento"]
-    sonnet["haiku"] = haiku["veredicto"]
-    log.info("Sonnet: %s (%.2f) %s", sonnet["veredicto"], sonnet["confianza"], sonnet["explicacion"])
+    sonnet["model"] = models["escalation"]
+    sonnet["haiku"] = haiku["verdict"]
+    log.info("Sonnet: %s (%.2f) %s", sonnet["verdict"], sonnet["confidence"], sonnet["explanation"])
     return sonnet, calls
