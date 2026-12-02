@@ -1,431 +1,723 @@
 # anti-procrastinacion
 
-Vigilante anti-procrastinación para las clases virtuales y las sesiones de estudio.
-Corre en Arch Linux + Hyprland (Wayland). **Claude es el vigilante**: mira la pantalla y la cámara
-con `claude -p` (usa la suscripción, no una API key) y decide con contexto.
+> 🇦🇷 [Leer en español: README.es.md](README.es.md)
 
-> Estado (2026-11-30): vigilante (clases y estudio), detector local con auto-aprendizaje, integración con
-> Super Productivity, app de escritorio, bitácora de todo el día, plan diario con deuda, evaluación
-> periódica de Claude y guardián root. Pendiente: bloqueo de sitios a nivel sistema (fase 5) y reportes
-> por Telegram (fase 7).
+**An anti-procrastination watchdog where Claude is the one watching you.** While you attend a virtual class or
+run a study session, it looks at your screen and your webcam through `claude -p` (it uses your Claude
+subscription, not an API key) and judges what it sees *with context*: a YouTube video about the topic is fine, a
+phone in your hand behind an open PDF is not. When you slip, it escalates (popup, close the tab, kill the app); when
+you stay focused, it trusts you more and looks less often. Around that core there are a local object detector, a
+Pomodoro/flow study planner, an all-day activity log, a daily study target with debt, a periodic evaluation by
+Claude and a root-level guardian, so that avoiding the watchdog is harder than just studying.
 
-## Defensa en capas (modelo del queso suizo)
+It runs on Arch Linux + Hyprland (Wayland), is written in Python, and everything stays on your machine except the
+calls to Claude.
 
-Ninguna defensa es perfecta: cada una es una **rebanada de queso suizo, con agujeros**. La idea es
-apilarlas para que lo que se escapa por el agujero de una rebanada choque con la siguiente. Van desde
-las más rápidas y chicas (segundos, dentro de una sesión) hasta las más lentas y grandes (días), que son
-las que **te obligan a sentarte y abrir la app** aunque no quieras.
+> Status (2026-11-30): virtual-class and study watchdog, local detector with self-learning, Super Productivity
+> integration, desktop app, all-day activity log, daily plan with debt, periodic Claude evaluation and root
+> guardian. **Pending:** system-level site blocking (phase 5) and Telegram reports (phase 7).
+
+## Table of contents
+
+- [Features](#features)
+- [Layered defense (Swiss cheese model)](#layered-defense-swiss-cheese-model)
+- [How a review works](#how-a-review-works)
+- [Virtual-class mode](#virtual-class-mode)
+- [Study sessions](#study-sessions)
+- [Local checks and the phone/person detector](#local-checks-and-the-phoneperson-detector)
+- [Claude reviews](#claude-reviews)
+- [Trust, grace and progressive punishments](#trust-grace-and-progressive-punishments)
+- [Class captures, synthesis and final quiz](#class-captures-synthesis-and-final-quiz)
+- [End-of-session audit](#end-of-session-audit)
+- [Activity log and "My day" dashboard](#activity-log-and-my-day-dashboard)
+- [Daily plan with debt](#daily-plan-with-debt)
+- [Periodic evaluation by Claude](#periodic-evaluation-by-claude)
+- [Root guardian and the commitment idea](#root-guardian-and-the-commitment-idea)
+- [Desktop app](#desktop-app)
+- [Super Productivity integration](#super-productivity-integration)
+- [Saving tokens](#saving-tokens)
+- [Privacy](#privacy)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Configuration](#configuration)
+- [Usage (CLI)](#usage-cli)
+- [Project layout](#project-layout)
+- [Where the data lives](#where-the-data-lives)
+- [Roadmap](#roadmap)
+
+## Features
+
+| Area | What you get |
+|---|---|
+| **Watching** | Claude (Haiku first, Sonnet to confirm) reviews screen + webcam and returns a structured verdict |
+| **Local level 0** | Free checks every 3 s: window blacklist, covered or frozen camera, YOLOX phone/person detector |
+| **Virtual classes** | Weekly schedule or "start now"; slide captures, running synthesis of the topic, final quiz |
+| **Study sessions** | Pomodoro or flow plans, breaks measured on the wall clock, "get back" reminders, mini quiz |
+| **Super Productivity** | Plugin that reports the running task and takes commands (create tasks, move tracked time...) |
+| **Trust system** | Every miss lowers trust and brings reviews closer; focus raises it; 40 s of grace after a punishment |
+| **Progressive punishments** | Popup, then close the tab, then kill the app (Sonnet confirms strong ones) |
+| **Self-learning filter** | The "phone in use" filter retrains itself from Claude's answers |
+| **Audit** | After every session a big model re-checks the timeline, fixes wrong labels and tunes parameters |
+| **Activity log** | All-day, local, ~0.1% CPU: study / leisure / music / dead time / other / away |
+| **"My day"** | Visual dashboard: plan, debt, streak, timeline, history, sessions |
+| **Daily plan** | Verified study minutes per day; popups that open the app when you are behind; debt with interest |
+| **Periodic evaluation** | Every 3 days Claude judges you on its own criteria, catches cheating and sets a minimum floor |
+| **Root guardian** | System service that revives the activity log and records every tampering attempt |
+| **Desktop app** | Tk app: virtual class, study and plan tabs |
+| **Bilingual** | `[general] language = "en" \| "es"` for popups, app, reports and Claude prompts |
+
+## Layered defense (Swiss cheese model)
+
+No defense is perfect: each one is a **slice of Swiss cheese, with holes**. The idea is to stack them so that
+whatever slips through the hole of one slice hits the next. They go from the fastest and smallest (seconds,
+inside a session) to the slowest and biggest (days), which are the ones that **force you to sit down and open
+the app** even if you don't want to.
 
 ```mermaid
 flowchart TD
-    D["😴 Ganas de procrastinar"] --> R1
-    R1["🧀 1 · Nivel 0 local<br/>segundos · gratis"] -->|se escapa| R2
-    R2["🧀 2 · Revisión de Claude<br/>minutos · Haiku → Sonnet"] -->|se escapa| R3
-    R3["🧀 3 · Castigo progresivo + confianza<br/>dentro de la sesión"] -->|se escapa| R4
-    R4["🧀 4 · La sesión<br/>plan, descansos, evaluación, auditoría"] -->|no abriste ninguna sesión| R5
-    R5["🧀 5 · El día<br/>bitácora + plan diario + popups"] -->|no cumpliste| R6
-    R6["🧀 6 · Los días<br/>deuda + evaluación de Claude"] -->|intentás apagarlo| R7
-    R7["🧀 7 · El sistema<br/>guardián root + compromiso con Claude"]
+    D["😴 You feel like procrastinating"] --> R1
+    R1["🧀 1 · Local level 0<br/>seconds · free"] -->|slips through| R2
+    R2["🧀 2 · Claude review<br/>minutes · Haiku → Sonnet"] -->|slips through| R3
+    R3["🧀 3 · Progressive punishment + trust<br/>inside the session"] -->|slips through| R4
+    R4["🧀 4 · The session<br/>plan, breaks, quiz, audit"] -->|you never opened a session| R5
+    R5["🧀 5 · The day<br/>activity log + daily plan + popups"] -->|you didn't deliver| R6
+    R6["🧀 6 · The days<br/>debt + Claude evaluation"] -->|you try to switch it off| R7
+    R7["🧀 7 · The system<br/>root guardian + commitment with Claude"]
 ```
 
-| # | Rebanada | Escala de tiempo | Qué atrapa | Su agujero (lo tapa la siguiente) |
+| # | Slice | Time scale | What it catches | Its hole (covered by the next one) |
 |---|---|---|---|---|
-| 1 | **Nivel 0 local**: lista negra de ventanas, detector de celular y persona (YOLOX), cámara tapada o congelada, disparadores | segundos | Instagram, WhatsApp o Steam al instante; celular en la mano; silla vacía; cámara tapada | No entiende el contexto: un YouTube del tema, un celular apoyado sin usar |
-| 2 | **Revisión de Claude**: Haiku mira pantalla + cámara (y la foto de evidencia del celular); Sonnet confirma dudas y castigos fuertes | minutos | Distracciones con contexto ("es un Short de GTA, no tu TP"), la fachada (TP abierto, celular en la mano) | Solo ve momentos; entre revisiones hay huecos |
-| 3 | **Castigo progresivo + confianza**: popup → cerrar pestaña → matar la app; cada falta baja la confianza y acerca las revisiones; 40 s de gracia | dentro de la sesión | Reincidir: cuanto más te distraés, más seguido te miran | Solo funciona si hay una sesión abierta |
-| 4 | **La sesión**: plan pomodoro/flow sincronizado con SP, descansos con límite ("VOLVÉ"), evaluación al final, reparto de tiempo, auditoría | la sesión | Cortar antes, estirar descansos, "estudiar" sin aprender (la evaluación lo muestra) | Si no abrís ninguna sesión, no existe |
-| 5 | **El día**: la bitácora registra todo el día (ocio, tiempo muerto, ausente); el plan diario exige X minutos **verificados** y, si vas atrasado, te persigue con popups que **abren la app** | el día | No sentarte a estudiar; procrastinar fuera de las sesiones (YouTube, saltar entre ventanas) | Un día malo se puede "dejar pasar" |
-| 6 | **Los días**: lo que falta vuelve como **deuda +25%** (también como tarea en SP); cada 3 días **Claude evalúa con criterio propio**, detecta trampas en SP y la config y fija un **piso** que no podés bajar | días | Dejar pasar días, inflar SP con tareas chiquitas, bajar objetivos, borrar la deuda | Podrías intentar apagar todo el sistema |
-| 7 | **El sistema**: el **guardián (root)** relanza la bitácora si la frenás y registra cada intento como TRAMPA; la regla de compromiso hace que Claude se niegue a desactivarlo; las auditorías y evaluaciones ven los logs | siempre | Apagar servicios, deshabilitarlos, editar la config para aflojar | Con sudo y voluntad se puede romper todo: por eso todo deja rastro |
+| 1 | **Local level 0**: window blacklist, phone and person detector (YOLOX), covered or frozen camera, triggers | seconds | Instagram, WhatsApp or Steam instantly; phone in hand; empty chair; covered camera | It has no context: an on-topic YouTube video, a phone lying untouched |
+| 2 | **Claude review**: Haiku looks at screen + camera (and the phone evidence photo); Sonnet confirms doubts and strong punishments | minutes | Context-dependent distractions ("it's a GTA Short, not your assignment"), the facade (assignment open, phone in hand) | It only sees moments; there are gaps between reviews |
+| 3 | **Progressive punishment + trust**: popup → close tab → kill app; each miss lowers trust and shortens the review interval; 40 s of grace | inside the session | Repeat offenses: the more you slip, the more often you are looked at | Only works while a session is open |
+| 4 | **The session**: Pomodoro/flow plan synced with Super Productivity, capped breaks ("GET BACK"), final quiz, time split, audit | the session | Quitting early, stretching breaks, "studying" without learning (the quiz shows it) | If you never open a session, it doesn't exist |
+| 5 | **The day**: the activity log records the whole day (leisure, dead time, away); the daily plan demands X **verified** minutes and, if you are behind, chases you with popups that **open the app** | the day | Not sitting down to study; procrastinating outside sessions (YouTube, hopping between windows) | A bad day can be "let go" |
+| 6 | **The days**: what is missing comes back as **debt +25%** (also as a task in Super Productivity); every 3 days **Claude evaluates on its own criteria**, detects tricks in Super Productivity and in the config, and sets a **floor** you can't lower | days | Letting days slide, padding Super Productivity with tiny tasks, lowering targets, deleting the debt | You could try to shut the whole system down |
+| 7 | **The system**: the **guardian (root)** relaunches the activity log if you stop it and records every attempt as a CHEAT; the commitment rule makes Claude refuse to disable it; audits and evaluations read the logs | always | Stopping or disabling services, editing the config to loosen it | With sudo and willpower anything can be broken: that is why everything leaves a trace |
 
-### Cómo escalan las consecuencias
+### How consequences escalate
 
 ```
-segundos   popup "TE ESTOY VIENDO"  →  se cierra la pestaña  →  se mata la app (Sonnet confirma)
-minutos    baja la confianza  →  te revisan más seguido  →  vuelve a subir si te concentrás
-sesión     "VOLVÉ" al pasarte del descanso  →  más duro cada 2 min  →  sesión "abandonada" (queda en el reporte)
-día        popup "ESTUDIÁ" (abre la app)  →  más seguido y más duro cerca del límite  →  "NO LLEGÁS"
-días       deuda +25% para mañana (y tarea en SP)  →  sin racha  →  la evaluación de Claude sube el piso
-sistema    apagar algo  →  el guardián lo relanza  →  TRAMPA en el log  →  la evaluación lo ve
+seconds   popup "I'M WATCHING YOU"  →  the tab is closed  →  the app is killed (Sonnet confirms)
+minutes   trust drops  →  you get reviewed more often  →  trust recovers if you focus
+session   "GET BACK" when a break runs over  →  harsher every 2 min  →  session "abandoned" (shown in the report)
+day       popup "STUDY" (opens the app)  →  more frequent and harsher near the deadline  →  "YOU WON'T MAKE IT"
+days      debt +25% for tomorrow (and a task in SP)  →  streak lost  →  Claude's evaluation raises the floor
+system    switch something off  →  the guardian relaunches it  →  CHEAT in the log  →  the evaluation sees it
 ```
 
-La recompensa va en sentido contrario: concentrarte sube la confianza (menos revisiones), cumplir el
-plan suma **racha** y deja el resto del día libre, **sin culpa**.
+Rewards go the other way: focusing raises trust (fewer reviews), and meeting the plan adds to your **streak**
+and leaves the rest of the day free, **guilt-free**.
 
-## Cómo funciona
+## How a review works
 
-| Nivel | Quién | Cuándo | Qué hace |
+| Level | Who | When | What it does |
 |---|---|---|---|
-| 0 | Local (gratis) | cada 3 s | Ventanas visibles contra las listas, píxeles de la cámara (tapada / congelada / cambio), disparadores |
-| 1 | Haiku | disparado o periódico (240–420 s) | Mira la pantalla y la cámara y da un veredicto en JSON |
-| 2 | Sonnet | si Haiku duda, tiene baja confianza, ve trampa o se viene un castigo fuerte | Tiene la última palabra |
-| 3 | Sonnet | cada 15 min y al final | Resume el tema, arma la evaluación y la corrige |
+| 0 | Local (free) | every 3 s | Visible windows against the lists, camera pixels (covered / frozen / change), triggers |
+| 1 | Haiku | triggered or periodic (7–12 min at full trust, 30–60 s at zero trust) | Looks at screen + camera and returns a JSON verdict |
+| 2 | Sonnet | if Haiku doubts, has low confidence, sees a cheat, or a strong punishment is near | Has the last word |
+| 3 | Sonnet | every 15 min and at the end | Summarizes the topic, builds the quiz and grades it |
 
-**Disparadores.** Una ventana o pestaña nueva que no está en la lista blanca, o un cambio grande en la
-cámara (por ejemplo, agarrar el celular), adelantan la revisión. Los detectores locales nunca juzgan:
-solo avisan, y siempre decide Claude.
+**Triggers.** A new window or tab that is not on the allow list, or a big change in the camera (for example,
+picking up the phone), brings the review forward. The local detectors never judge: they only raise a flag, and
+Claude always decides.
 
-**Castigo progresivo:**
+## Virtual-class mode
 
-1. Popup naranja.
-2. Popup rojo y se cierra la pestaña o la ventana culpable.
-3. Desde la 3ª vez: popup que tiembla, sonido y se mata la app. Si es el navegador, solo se cierra la pestaña.
+Meant for lessons on Google Meet (or similar) in the browser.
 
-Además:
+- **Source:** a weekly schedule in `[[clases]]` of `config.toml` (day, start, end, subject, description and an
+  optional per-class quiz model), or "start now" from the app / CLI (`--lesson "Subject A" --minutes 120`).
+- **While it runs:** level-0 checks every 3 s, Claude reviews, the camera is opened and closed every 10 s so
+  Meet can use it too, slide captures every 3 min, a running summary of the topic every 15 min.
+- **Meet is protected:** Chrome is never killed (Meet lives there) and the title is read again right before
+  `Ctrl+W`; if it is Meet or something on the allow list, nothing is closed.
+- **At the end:** a quiz about what was actually said in class, a Markdown report and, if enabled, the audit.
+- If a Super Productivity task is running during a class, it is added as extra context.
 
-- El contador baja 1 cada 15 minutos seguidos de concentración.
-- Chrome nunca se mata, porque Meet está ahí.
-- Antes del Ctrl+W se vuelve a leer el título. Si es Meet o algo de la lista blanca, no se cierra nada.
-- Las apps de `nunca_matar` (terminal, VS Code...) solo reciben el popup.
+## Study sessions
 
-**Privacidad.**
+Study sessions are driven by [Super Productivity](https://super-productivity.com/) (SP) tasks or started from the
+app. The watchdog starts when you press play on a task tagged `estudio` ("study"; subtasks inherit the tag from
+their parent) **or** when you start SP's focus mode with any task. The task becomes the "subject" (title, notes,
+project and subtasks), so Claude can judge whether what you look at has to do with what you said you would do.
 
-- La foto de la cámara se borra apenas se analiza; solo se guarda el veredicto.
-- Las llamadas a Claude no cargan `CLAUDE.md` ni los settings.
-- `--tools ""`: Claude solo mira y responde, no puede ejecutar nada.
+### Study plan
 
-## App de escritorio
+When a study session starts you choose how much you will study: **1, 2 or 4 pomodoros** (25 min focus + 5 min
+break, a long 15 min break every 4), **flow of 20, 45 or 90 min**, or another value. If the session doesn't
+start from the app, a popup asks.
 
-Buscá **Vigilante** en el lanzador de Hyprland (ícono del ojo), o corré
-`/usr/bin/python3 ~/Projects/anti-procrastinacion/vigilante/app.py`. Tiene dos modos:
+- During focus blocks it watches you. During breaks it doesn't, and when the break ends a "GET BACK" popup shows
+  up.
+- **Breaks run on the wall clock.** Going over the limit (SP's break, or `pausa_minutos` if you paused the
+  timer) triggers a "GET BACK" popup every `recordar_cada_minutos`, harsher each time. If the pause goes over
+  `max_pausa_minutos` (30), the session is closed as **abandoned**.
+- Claude knows the plan ("pomodoro 2 of 4, 12 min left") and uses it in its messages.
+- When the plan is done: "Keep going?". You can pick another plan or "Finish for today", which leads to the quiz.
+- If you stop early, the report says "plan NOT met: did X of Y min".
+- Stopping from the app takes two clicks, is logged, and produces the report without a quiz.
 
-- **🎓 Clase virtual:** elegís la materia (del horario o escrita a mano) y la duración. El vigilante de
-  clase arranca en ese momento y al final hay evaluación.
-- **📚 Estudiar:**
-  1. Lista las tareas de Super Productivity con la etiqueta `estudio` (abre SP si está cerrado).
-  2. Elegís una tarea y un plan.
-  3. **La app le da play a esa tarea en SP** y abre la pantalla de foco de SP (atajo `F`) con la tarea
-     corriendo. El vigilante sigue la sesión. Lo demás se maneja desde SP.
-  - **Subtarea "General":** si la tarea tiene subtareas, la app registra el tiempo en una subtarea
-    "General" (la crea si no existe). Al terminar, **Claude reparte esos minutos** entre las subtareas
-    según lo que se vio en cada revisión, y los mueve en SP (comando `moverTiempo`). Lo que no encaja
-    queda en "General". Las preguntas de la evaluación quedan etiquetadas por subtema.
+### Super Productivity timer
 
-Mientras corre, la ventana muestra el estado en vivo (vigilando, descanso o pausa), la **barra de
-confianza**, el plan, la última revisión, lo que ve el detector local y un botón **Detener**.
-El switch **"Evaluación al final"** activa o desactiva las preguntas (se guarda en
-`~/.local/state/vigilante/preferencias.json`). Detener pide dos clics, queda registrado y genera el reporte sin
-evaluación. Si cerrás la ventana, el vigilante sigue corriendo.
+- The app presses play on the task in SP (it starts SP's time tracking) and opens SP's focus screen (`F`).
+- SP **does not let plugins control its focus mode**, so the plan uses its own clock.
+- **If you open SP's focus / Pomodoro mode yourself**, the watchdog detects it and follows that timer: the plan
+  is met when SP completes the N pomodoros, and it does not watch during SP's breaks.
+- Choosing "Finish" stops the time tracking of the task.
 
-Archivos: `vigilante/app.py`, `~/.local/share/applications/vigilante.desktop` e ícono en
+### The "General" subtask and time split
+
+If the task has subtasks, the app tracks time on a subtask called "General" (it creates it if missing). At the
+end, **Claude splits those minutes** among the subtasks according to what was seen in each review and moves them
+in SP (command `moverTiempo`). What doesn't fit stays in "General". Quiz questions are tagged by subtopic.
+
+### Mini quiz
+
+At the end of a study session there is a mini quiz (`preguntas = 3`) and a report. If you cancel the session
+early, that is recorded as well. The quiz can be switched on and off with the **"Evaluation at the end"**
+switch in the app.
+
+## Local checks and the phone/person detector
+
+**Level 0 (free, every 3 s).** Visible windows are compared against the lists in `[listas]` (allowed and
+forbidden apps and titles, music titles, suspicious titles, never-kill apps). The camera pixels are checked for a
+covered lens (brightness and contrast), a frozen image (almost identical frames) and large changes versus the last
+review. A covered or frozen camera is treated as a cheat.
+
+**YOLOX detector.** Every ~10 s the camera photo goes through a **local, free** object detector: YOLOX-S from
+the OpenCV Zoo (`models/yolox_s.onnx`), run with OpenCV DNN on the CPU, ~70–90 ms per photo. (The author's GPU
+has no ROCm support, and the CPU is enough.)
+
+- **Phone** visible in 2 consecutive samples → brings a Claude review forward.
+- **Nobody in the chair** for 45 s → brings a review forward. An isolated false positive doesn't count: to be
+  "back" you need 2 consecutive samples with a person.
+- **The detector never punishes.** It only raises a flag and Claude decides. Its reading reaches Claude as a hint
+  ("local detector: 1 person, phone 0.62").
+- If Claude says everything is fine with the phone in view (for example, lying on the desk), phone alerts are
+  ignored for 5 min.
+- Because phone and absence are covered locally, **the periodic safety review is only every 7–12 min**. If the
+  screen didn't change and the detector sees you in the chair without a phone, one more review may be skipped.
+- **Photos every 3 s in study sessions.** The camera stays open and each photo takes ~40 ms, with no light
+  flicker. In virtual classes it is opened and closed every 10 s so Meet can use it.
+- YOLOX-M and YOLOX-L were tested and discarded: they invent more phones (4–5 false alarms out of 25 versus 0
+  for S). A GPU would only add speed, not accuracy. YOLOX-S on the CPU stays.
+
+### Self-learning filter
+
+On top of YOLOX's detections, a logistic regression decides "phone in use" by looking at the score, the size
+relative to the person, whether it is inside their silhouette, and so on.
+
+- It is trained with labelled photos (`models/dataset/`) and **with every Claude review**: Haiku answers
+  `celular_en_mano` (phone in hand), and that answer labels the photo the detector saw and retrains the filter.
+- False alarms are learned.
+- Honest accuracy: 87–90% (the fixed rule gave 72%).
+- **Guided photo session:** the 📸 button in the app, or `uv run python -m vigilante.learning session`. Popups ask
+  you to use the phone and then put it away, and the filter retrains.
+- Try the detector with `uv run python -m vigilante.detector 10`. Configure it in `[detector]`.
+
+### Phone evidence photo
+
+When the local detector sees a phone, that exact photo travels with the review, so hiding it quickly doesn't
+help. The text tells Claude that the detector is often wrong (hands, pens). If the phone only appears in the
+evidence photo, Sonnet confirms before punishing. A photo older than the last punishment doesn't count, so the
+same episode is never punished twice.
+
+## Claude reviews
+
+Every review sends Claude (via `claude -p`) a screenshot, a camera photo and text context (subject, topic so
+far, open windows, plan, recent history, local detector reading, your personal goals). It answers with a
+structured JSON verdict:
+
+| Field | Meaning |
+|---|---|
+| `veredicto` | `concentrado` (focused), `musica`, `distraido`, `ausente`, `celular` (phone), `trampa` (cheat), `dudoso` (unsure) |
+| `confianza` | 0–1 confidence |
+| `pantalla_ve` / `camara_ve` | What it sees on the screen / camera |
+| `celular_en_mano` | Whether a phone is in use (also used to label the detector filter) |
+| `explicacion` | Reasoning |
+| `accion` | `ninguna`, `avisar` (popup), `cerrar_pestana`, `cerrar_ventana`, `matar` |
+| `mensaje` | The text of the popup |
+| `ventana_culpable` | Which window is to blame |
+
+**Haiku → Sonnet escalation.** Haiku does the routine review. Sonnet re-reviews, with the last word, if Haiku
+says `dudoso`, reports confidence below `confianza_minima` (0.7), sees a `trampa`, a strong punishment (3rd
+strike or more) would follow, or the phone only shows up in the evidence photo.
+
+**Safety.** Calls use `--tools ""` (Claude can only look and answer, it cannot run anything), they don't load
+`CLAUDE.md` or settings, and run in an empty working folder.
+
+**Music.** YouTube with background music (nightcore included) is allowed. Seeing you *choosing* music is
+tolerated `tolerancia = 1` time; from the next one a warning popup appears. The music tab is never closed and
+the counter goes back to 0 after 15 minutes without changing song (`[musica]`). Tabs matching `titulos_musica`
+(nightcore, lyrics, playlist, mix, AMV, lofi...) don't trigger reviews when the song changes; Claude still sees
+them in periodic reviews.
+
+**Approved windows.** If Claude already saw a "suspicious" tab (YouTube, say) and said "focused", that tab
+doesn't trigger reviews again.
+
+**Models and effort** are set per level in `[modelos]`. Measured: effort barely changes anything on Haiku; on
+Sonnet, `low` spends about 35% less output than the default.
+
+## Trust, grace and progressive punishments
+
+Instead of a fixed "alert mode", the watchdog keeps a **trust** value from 0 to 1:
+
+- Every miss lowers it by 0.5 (a cheat drops it to 0).
+- Every "focused" review raises it by 0.25.
+- The review interval goes from 30–60 s (trust 0) to 420–720 s (trust 1).
+
+Example: one miss → reviews every 2–4 min; two "focused" in a row and it is back to normal.
+
+**Grace.** After a punishment you get 40 s to close what was flagged, with no new review and no new punishment
+for the same thing. If it is still open after 40 s it counts as a new miss. Set in `[confianza]`.
+
+**Progressive punishment:**
+
+1. Orange popup.
+2. Red popup and the guilty tab or window is closed.
+3. From the 3rd time: shaking popup, sound and the app is killed. If it is the browser, only the tab is closed.
+
+Also:
+
+- The strike counter drops by 1 for every 15 minutes of focus in a row.
+- Chrome is never killed (Meet is there).
+- Before `Ctrl+W` the title is read again. If it is Meet or on the allow list, nothing is closed.
+- Apps in `nunca_matar` (terminal, VS Code...) only get the popup.
+
+## Class captures, synthesis and final quiz
+
+- **Captures.** During a class a screenshot is saved every 3 minutes (`diapositivas/`), which feeds the summary.
+- **Synthesis.** Every 15 minutes Sonnet summarizes the topic and key points of the class so far. Claude
+  uses it as context in later reviews.
+- **Final quiz.** At the end Sonnet builds a quiz (multiple choice and written answers) from the topic and from
+  the typical distractions of the session, a window asks the questions, and Sonnet grades the answers. The
+  grade and its comments go into the report.
+- **Report.** `reporte.md` has the timeline, percentage of focus, punishments, the topic, the quiz result and
+  the audit.
+- **Saved captures.** With `guardar_capturas = true` (`[general]`), the screenshot and camera photo of every
+  review are kept in `sesiones/<session>/capturas/` and the report links them (🖥 / 📷). `vigilante.log`,
+  `eventos.jsonl` and `estadisticas.json` are also kept. With `false`, the photo is deleted after analysis.
+
+## End-of-session audit
+
+When every session ends, a big model reviews everything: **Opus** if the "with Opus" switch in the app is on,
+**Sonnet** otherwise. It is switched on or off with "Audit at the end".
+
+- **It receives:** the timeline (every review, its reason, what Haiku said and whether Sonnet corrected it,
+  `celular_en_mano`, punishments, local triggers), **the photos the phone filter was labelled with** (including
+  evidence photos, to re-verify them by eye) and the current parameters.
+- **It corrects wrong labels** (for example "that was a pen, not a phone") and retrains the filter.
+- **It tunes parameters**, only from an allowed list and within safe limits: detector thresholds, confidence,
+  grace, intervals. Adjustments are stored separately in `~/.local/state/vigilante/ajustes.json`, with history in
+  `ajustes_historial.jsonl`. **To undo all of them, delete `ajustes.json`.**
+- Problems and recommendations go into the "Audit" section of the report.
+- Measured cost with Sonnet: ~4,000 input and ~4,000 output tokens per session. Opus costs more.
+
+## Activity log and "My day" dashboard
+
+A program of its own (`vigilante/activity_log.py`). It runs **always**, as a user service that starts at login,
+and it is local: no camera, no Claude. It uses ~0.1% CPU and ~16 MB of RAM.
+
+- **Every 5 s it records** the active window and whether you are using keyboard or mouse. Only **whether** you
+  use them, never which keys you press.
+- **Every day it summarizes** in blocks:
+  - 📚 study;
+  - 📺 leisure (non-music YouTube, social networks...);
+  - 🎵 music;
+  - 🌀 **dead time** (hopping between windows without staying in any);
+  - 💻 other;
+  - 💤 away (5+ min without keyboard or mouse while the PC is on; a full-screen video doesn't count as away).
+- It also lists the moments of leisure and dead time of 5 min or more, with **what came right before**, to spot
+  patterns.
+- **Unknown windows → Haiku.** A few times a day (`clasificar_cada_horas = 4`) and when the day closes, if a site
+  or app that is on no list adds up to **10+ min**, Haiku decides whether it is study, leisure, music or other. It
+  receives **only text**: window titles and your subjects, no screenshots.
+  - It stores the answer and a general pattern (for example `chess.com → leisure`) in
+    `~/.local/share/vigilante/bitacora/clasificaciones.json`, so it never asks twice.
+  - Cost: ~2,000 tokens per batch, and only when there is something new. Recorded in `consumo.jsonl`.
+- Configure it in `[bitacora]` (study and leisure lists, thresholds).
+- **Service:** `systemctl --user status vigilante-bitacora`. The unit is in `instalar/`.
+
+### "My day" dashboard
+
+The **📊 My day** button in the app opens a **visual dashboard** in your browser (local HTML, nothing leaves the
+PC) with:
+
+- today's plan, with a mark for how far along you should be;
+- debt and streak;
+- active time;
+- **when the next Claude evaluation is**;
+- today's timeline, with tooltips of what you were doing;
+- the moments of leisure and dead time;
+- the history of days stacked by category (with a table view);
+- verified study against target per day;
+- the latest Claude evaluation with the cheats it detected;
+- the sessions, with their focus, grade and a link to the report.
+
+From the terminal: `uv run python -m vigilante.panel --open`, or `uv run python -m vigilante.activity_log today`
+for a text version.
+
+## Daily plan with debt
+
+A target of **verified study** minutes per day. Only what the watchdog saw you studying counts, in sessions or
+classes. The always-on activity log runs it.
+
+- Between `hora_inicio` and `hora_limite`, if you are behind the pace and not in a session, it **nags you with
+  popups**. They get more frequent and harsher near the deadline, and more so if you are in leisure. The popup
+  opens the app.
+- At the deadline the day closes: what is missing becomes **debt +25%** the next day. If you meet the target,
+  you add to your streak. Days with a target of 0 are free.
+- **Connected to Super Productivity:**
+  - it reads your `estudio` tasks from **Today**, including instances of **repeating tasks**, and shows each
+    one's verified progress;
+  - the popups suggest the most behind one;
+  - the debt shows up in SP as a task **"Deuda de estudio: N min"** (study debt) for the next day;
+  - with `objetivo_desde_sp = true`, the target is the sum of the estimates of those tasks (between the config
+    minimum and double it).
+- **If the PC was off:** if you turned the PC off before the day closed (22:00), when you turn it on every
+  pending day is closed with each day's verified study: switching the PC off does not dodge the debt.
+- **See the plan:** the top line of the app, the 📊 My day button, or `uv run python -m vigilante.daily_plan`.
+- Configured in `[plan_diario]` and `[plan_diario.objetivo_min]` (minutes per weekday).
+
+## Periodic evaluation by Claude
+
+Every 3 days, at 21:00, **Opus evaluates how you are doing on its own criteria**. It doesn't trust the config or
+Super Productivity, because you can modify them.
+
+- **It looks at:**
+  - verified study, leisure and dead time of each day;
+  - the daily plan and the sessions with their notes;
+  - the cheats recorded by the guardian;
+  - **what changed between days** in SP (new or deleted tasks, estimates that went down, tasks ticked with no
+    verified time, deleted debt) and in the config (targets lowered, sites removed from the leisure list,
+    thresholds loosened). For that it keeps a daily snapshot of SP and of the config.
+- **It returns:** a grade, an honesty verdict, the cheats with their evidence, a direct message and a
+  **daily-minutes floor**. The plan demands at least that floor on working days: **lowering targets in the config
+  or in SP does not lower it.**
+- It starts once there are at least 3 closed plan days, and only looks at days since the plan began.
+- **If the PC is off at evaluation time, it runs as soon as you turn it on** (any hour) and says it was late.
+- Results are stored in `~/.local/share/vigilante/evaluaciones/` (`.md` and `.json`) and reach you as a popup.
+  Run it by hand with `uv run python -m vigilante.periodic_evaluation`.
+- It was tested with simulated cheats in SP and in the config: it detected all of them and quoted the evidence.
+- Configured in `[evaluacion_periodica]` (`activa`, `cada_dias`, `hora`).
+
+## Root guardian and the commitment idea
+
+`instalar/instalar_guardian.sh` (with sudo) installs a system service that keeps the activity log alive. If you
+stop it, disable it or mask it, it brings it back in ~20 s and records it as a **CHEAT** in
+`/var/log/vigilante/guardian.log`. Stopping the guardian requires the administrator password. To uninstall:
+`sudo bash instalar/desinstalar_guardian.sh`.
+
+**The commitment idea.** All of this only works as a commitment device if you can't undo it on a whim. For that,
+**someone else should hold the root password**. If nobody can, a second option is to tell your own Claude Code
+(in a private project instruction file) to refuse requests to disable or weaken the system. That is how the
+author runs it. It is a social lock, not a technical one: with sudo and willpower anything can be broken, so every
+attempt leaves a trace that the audits and the periodic evaluation read.
+
+## Desktop app
+
+Look for **Vigilante** in your app menu (eye icon), or run `/usr/bin/python3 ~/Projects/anti-procrastinacion/vigilante/app.py`.
+It has three tabs:
+
+- **🎓 Virtual class:** pick the subject (from the schedule or typed by hand) and the duration. The class
+  watchdog starts right then and there is a quiz at the end.
+- **📚 Study:**
+  1. It lists the Super Productivity tasks tagged `estudio` (it opens SP if it is closed).
+  2. You pick a task and a plan.
+  3. **The app presses play on that task in SP** and opens SP's focus screen with the task running. The
+     watchdog follows the session. Everything else is managed from SP.
+- **📅 Plan:** see and configure the daily study plan (target per weekday, deadline, and so on).
+
+While a session runs, the window shows the live state (watching, break or pause), the **trust bar**, the plan,
+the last review, what the local detector sees and a **Stop** button. Stopping takes two clicks and is logged.
+Closing the window leaves the watchdog running.
+
+Other controls: the **"Evaluation at the end"**, **"Audit at the end"** and **"with Opus"** switches (saved in
+`~/.local/state/vigilante/preferencias.json`), the 📊 My day button and the 📸 guided photo session for the
+phone filter. The app does not show when the next review is.
+
+Files: `vigilante/app.py`, `~/.local/share/applications/vigilante.desktop` and the icon in
 `~/.local/share/icons/hicolor/scalable/apps/vigilante.svg`.
 
-## Plan de estudio
+## Super Productivity integration
 
-Al empezar una sesión de estudio elegís cuánto vas a estudiar: **1, 2 o 4 pomodoros** (25 min de foco +
-5 de descanso, uno largo de 15 cada 4), **flow de 20, 45 o 90 min**, u otro valor. Si la sesión no
-arranca desde la app, te lo pregunta un popup.
+The **Vigilante bridge** plugin (`superproductivity-plugin/`) writes the running task and the focus-mode state
+(`sesion`, `pausa`, `descanso` or `inactivo`) to `~/.local/state/vigilante/superproductivity.json`. It sends
+nothing to the internet.
 
-- En los bloques de foco te vigila. En los descansos no, y al terminar el descanso salta "VOLVÉ".
-- Claude conoce el plan ("pomodoro 2 de 4, quedan 12 min") y lo usa en los mensajes.
-- Al cumplir el plan: "¿Seguís?". Podés elegir otro plan o "Terminar por hoy", que lleva a la evaluación.
-- Si cortás antes, el reporte dice "plan NO cumplido: hizo X de Y min".
-- **Sincronizado con Super Productivity:**
-  - La app le da play a la tarea en SP (arranca su contador de tiempo).
-  - SP **no deja que los plugins manejen su modo foco**, así que el plan usa su propio reloj.
-  - **Si abrís el modo foco/pomodoro de SP**, el vigilante lo detecta y sigue ese timer: el plan se
-    cumple cuando SP completa los N pomodoros, y en los descansos de SP no vigila.
-  - Si elegís "Terminar", detiene el registro de tiempo de la tarea.
-- **Al actualizar el plugin, reiniciá Super Productivity:** la versión vieja queda cargada y responde
-  comandos. Desde la 0.6.1 se apaga sola al descargarse.
+- **When it watches:** when you press play on a task tagged `estudio`, or start SP's focus mode with any task.
+  The `solo_etiquetas = ["estudio"]` filter restricts it to tasks with that tag.
+- **Breaks and pauses:** not watched. Past the limit a "GET BACK" popup appears (see
+  [Study sessions](#study-sessions)).
 
-## Plan diario
-
-Objetivo de minutos de **estudio verificado** por día. Solo cuenta lo que el vigilante vio estudiando,
-en sesiones o clases. Lo corre la bitácora, que está siempre prendida.
-
-- Entre `hora_inicio` y `hora_limite`, si vas atrasado respecto del ritmo y no estás en una sesión, **te
-  molesta con popups**. Se vuelven más seguidos y más duros cerca del límite, y más si estás en ocio. El
-  popup abre la app.
-- A la hora límite se cierra el día: lo que faltó pasa como **deuda +25%** al día siguiente. Si cumplís,
-  suma racha.
-- **Conectado a Super Productivity:**
-  - toma tus tareas `estudio` de **Today**, incluidas las instancias de **tareas repetitivas**, y muestra
-    el avance verificado de cada una;
-  - los popups te sugieren la más atrasada;
-  - la deuda aparece en SP como tarea **"Deuda de estudio: N min"** para el día siguiente;
-  - con `objetivo_desde_sp = true`, el objetivo es la suma de las estimaciones de esas tareas (entre el
-    mínimo del config y el doble).
-- **Ver el plan:** la línea de arriba de la app, el botón 📊 Mi día, o `uv run python -m vigilante.plan_diario`.
-- Se configura en `[plan_diario]` y `[plan_diario.objetivo_min]`.
-
-## Evaluación periódica de Claude (criterio propio)
-
-Cada 3 días, a las 21:00, **Opus evalúa con su propio criterio** cómo venís. No confía en la config ni en
-Super Productivity, porque los podés modificar.
-
-- **Mira:**
-  - el estudio verificado, el ocio y el tiempo muerto de cada día;
-  - el plan diario y las sesiones con sus notas;
-  - las trampas que registró el guardián;
-  - **qué cambió entre días** en SP (tareas nuevas o borradas, estimaciones que bajaron, tareas tildadas
-    sin tiempo verificado, la deuda borrada) y en la config (objetivos bajados, sitios sacados de la lista
-    de ocio, umbrales aflojados). Para eso guarda una foto diaria de SP y de la config.
-- **Devuelve:** nota, veredicto de honestidad, las trampas con su evidencia, un mensaje directo y un
-  **piso de minutos diarios**. El plan exige como mínimo ese piso los días hábiles: **bajar objetivos en
-  la config o en SP no lo baja.**
-- Arranca cuando hay al menos 3 días de plan cerrados, y solo mira días desde que empezó el plan.
-- **Si la PC está apagada a la hora de la evaluación, corre apenas la prendas** (cualquier hora) y avisa
-  que fue atrasada. **Si apagaste la PC antes del cierre del día (22:00)**, al prenderla se cierran todos
-  los días pendientes con el estudio verificado de cada uno: apagar la PC no esquiva la deuda.
-- Los resultados quedan en `~/.local/share/vigilante/evaluaciones/` (`.md` y `.json`) y te llegan con un
-  popup. Para correrla a mano: `uv run python -m vigilante.evaluacion_periodica`.
-- Probada con trampas simuladas en SP y en la config: las detectó todas y citó la evidencia.
-
-## Guardián (root)
-
-`instalar/instalar_guardian.sh` (con sudo) instala un servicio de sistema que mantiene viva la
-bitácora. Si la frenás, la deshabilitás o la enmascarás, la vuelve a levantar en ~20 s y lo anota como
-**TRAMPA** en `/var/log/vigilante/guardian.log`. Frenarlo pide la contraseña de administrador.
-Desinstalar: `sudo bash instalar/desinstalar_guardian.sh`. Para que sea realmente obligatorio, la
-contraseña de root tiene que tenerla otra persona.
-
-## Bitácora: registro de actividad de todo el día
-
-Programa aparte del vigilante (`vigilante/bitacora.py`). Corre **siempre**, como servicio de usuario que
-arranca al iniciar sesión, y es local: sin cámara ni Claude. Consume ~0,1% de CPU y ~16 MB de RAM.
-
-- **Cada 5 s anota** la ventana activa y si estás usando teclado o mouse. Solo **si** los usás, nunca
-  qué teclas apretás.
-- **Cada día lo resume** en bloques:
-  - 📚 estudio;
-  - 📺 ocio (YouTube que no es música, redes...);
-  - 🎵 música;
-  - 🌀 **tiempo muerto** (saltar entre ventanas sin quedarte en ninguna);
-  - 💻 otro;
-  - 💤 ausente (5+ min sin teclado ni mouse con la PC prendida; un video a pantalla completa no cuenta
-    como ausente).
-- Además lista los momentos de ocio y de tiempo muerto de 5 min o más, con **qué venía antes**, para
-  ver los patrones.
-- **Archivos** (fuera de git), en `~/.local/share/vigilante/bitacora/`:
-  - `crudo/`: las muestras, que se borran a los 7 días;
-  - `dias/AAAA-MM-DD.md` y `.json`: el resumen, que se conserva.
-- **Ver el día: botón 📊 Mi día** en la app. Abre en el navegador un **panel visual** (HTML local, nada sale
-  de la PC) con:
-  - el plan de hoy, con la marca de cuánto deberías llevar;
-  - la deuda y la racha;
-  - el tiempo activo;
-  - **cuándo es la próxima evaluación de Claude**;
-  - la línea de tiempo de hoy, con tooltips de qué estabas haciendo;
-  - los momentos de ocio y de tiempo muerto;
-  - el historial de días apilado por categoría (con vista de tabla);
-  - estudio verificado contra objetivo por día;
-  - la última evaluación de Claude con sus trampas detectadas;
-  - las sesiones con su concentración, nota y link al reporte.
-
-  Por terminal: `uv run python -m vigilante.panel --abrir` (o `uv run python -m vigilante.bitacora hoy`
-  para la versión en texto).
-- **Servicio:** `systemctl --user status vigilante-bitacora`. La unidad está en `instalar/`.
-  - Instalar: copiarla a `~/.config/systemd/user/` y correr
-    `systemctl --user enable --now vigilante-bitacora`.
-  - Desactivar: `systemctl --user disable --now vigilante-bitacora`.
-- **Ventanas desconocidas → Haiku.** Unas pocas veces por día (`clasificar_cada_horas = 4`) y al cerrar
-  el día, si un sitio o una app que no está en ninguna lista suma **10+ min**, Haiku decide si es estudio,
-  ocio, música u otro. Recibe **solo texto**: títulos de ventana y tus materias, nada de capturas.
-  - Guarda la respuesta y un patrón general (por ejemplo, `chess.com → ocio`) en
-    `~/.local/share/vigilante/bitacora/clasificaciones.json`, así no vuelve a preguntar.
-  - Costo: ~2.000 tokens por tanda, y solo si hay algo nuevo. Queda anotado en `consumo.jsonl`.
-- Se configura en `[bitacora]` del `config.toml` (listas de estudio y ocio, umbrales).
-
-## Detector local (ahorro de tokens)
-
-Cada ~10 s, la foto de la cámara pasa por un detector de objetos **local y gratis**: YOLOX-S de
-OpenCV Zoo, en `models/yolox_s.onnx`, con OpenCV DNN en el CPU, ~70–90 ms por foto. La RX 570 no
-tiene soporte de ROCm, y el CPU alcanza.
-
-- **Celular** visible en 2 muestras seguidas → adelanta una revisión de Claude.
-- **Nadie en la silla** durante 45 s → adelanta una revisión. Un falso positivo aislado no cuenta: para
-  "volver" hacen falta 2 muestras seguidas con persona.
-- **El detector nunca castiga.** Solo avisa, y Claude decide. Su lectura le llega a Claude como pista
-  ("detector local: 1 persona, celular 0,62").
-- Si Claude dice que está todo bien con el celular a la vista (por ejemplo, apoyado en la mesa), los
-  avisos de celular se ignoran 5 min.
-- Como el celular y la ausencia quedan cubiertos localmente, **la revisión periódica de seguridad pasó
-  a 7–12 min**. Si la pantalla no cambió y el detector te ve en la silla sin celular, se permite saltear
-  una revisión más.
-- **Fotos cada 3 s en las sesiones de estudio.** La cámara queda abierta y cada foto tarda ~40 ms, sin
-  parpadeo de la luz. En las clases virtuales se abre y se cierra cada 10 s, para que Meet pueda usarla.
-- **Filtro aprendido + auto-aprendizaje.** Sobre las detecciones de YOLOX, una regresión logística decide
-  "celular en uso" mirando el puntaje, el tamaño respecto de la persona, si está dentro de su silueta, etc.
-  - Se entrena con fotos etiquetadas (`models/dataset/`) y **con cada revisión de Claude**: Haiku
-    responde `celular_en_mano`, y esa respuesta etiqueta la foto que vio el detector y reentrena el filtro.
-  - Las falsas alarmas quedan aprendidas.
-  - Acierto honesto: 87–90% (la regla fija daba 72%).
-  - **Sesión de fotos guiada:** botón 📸 en la app, o `uv run python -m vigilante.aprendizaje sesion`.
-    Con popups te pide usar el celular y después dejarlo, y reentrena.
-- Probamos YOLOX-M y YOLOX-L: inventan más celulares (4–5 falsas alarmas de 25, contra 0 del S). La GPU
-  no mejora el acierto, solo la velocidad, y no hay OpenCL instalado. Se queda S en el CPU.
-- Para probarlo: `uv run python -m vigilante.detector 10`. Se configura en `[detector]` del `config.toml`.
-- El modelo no está en git (pesa 36 MB). Para bajarlo:
-  `curl -L -o models/yolox_s.onnx https://github.com/opencv/opencv_zoo/raw/main/models/object_detection_yolox/object_detection_yolox_2022nov.onnx`
-
-## Auditoría al final (debug)
-
-Al terminar cada sesión, un modelo grande revisa todo: **Opus** si el switch "con Opus" de la app está
-prendido, **Sonnet** si no. Se activa o desactiva con "Auditoría al final".
-
-- **Recibe:** la línea de tiempo (cada revisión, su motivo, qué dijo Haiku y si Sonnet lo corrigió,
-  `celular_en_mano`, castigos, disparos locales), **las fotos con las que se etiquetó el filtro de
-  celular** (incluidas las de evidencia, para re-verificarlas a ojo) y los parámetros actuales.
-- **Corrige etiquetas** mal puestas (por ejemplo, "era la lapicera, no un celular") y reentrena el filtro.
-- **Ajusta parámetros**, solo de una lista permitida y dentro de límites seguros: umbrales del detector,
-  confianza, gracia, intervalos. Los ajustes se guardan aparte, en
-  `~/.local/state/vigilante/ajustes.json`, con historial en `ajustes_historial.jsonl`. **Para deshacerlos
-  todos, se borra `ajustes.json`.**
-- Problemas y recomendaciones quedan en la sección "Auditoría" del reporte.
-- Costo medido con Sonnet: ~4.000 tokens de entrada y ~4.000 de salida por sesión. Con Opus es más caro.
-
-**Foto de evidencia:** cuando el detector local ve un celular, esa foto exacta viaja a la revisión, así
-que guardarlo rápido no sirve. El texto le aclara a Claude que el detector se equivoca seguido (manos,
-lapiceras). Si el celular aparece solo en la foto de evidencia, Sonnet confirma antes de castigar. Una
-foto anterior al último castigo no cuenta, para no sancionar dos veces el mismo episodio. La app no
-muestra cuándo es la próxima revisión.
-
-## Confianza y gracia
-
-En lugar de un "modo alerta" fijo, el vigilante lleva una **confianza** de 0 a 1:
-
-- Cada falta la baja 0,5 (una trampa la baja a 0).
-- Cada revisión "concentrado" la sube 0,25.
-- El intervalo de revisión va de 30–60 s (confianza 0) a 240–420 s (confianza 1).
-
-Ejemplo: una falta → revisiones cada 2–4 min; con dos "concentrado" vuelve a lo normal.
-
-**Gracia:** después de un castigo hay 40 s para cerrar lo que te marcó, sin nueva revisión ni nuevo
-castigo por lo mismo. Si a los 40 s sigue abierto, cuenta como falta nueva. Se configura en `[confianza]`.
-
-**Ventanas aprobadas:** si Claude ya vio una pestaña "sospechosa" (por ejemplo YouTube) y dijo
-"concentrado", esa pestaña no vuelve a disparar revisiones.
-
-## Música
-
-YouTube con música de fondo (nightcore incluido) está permitido. Que Claude te vea **eligiendo música**
-se tolera `tolerancia = 1` vez; desde la siguiente sale un popup de advertencia. La pestaña de música
-nunca se cierra, y el contador vuelve a 0 tras 15 minutos sin cambiar de canción (`[musica]`).
-Las pestañas con `titulos_musica` (nightcore, lyrics, playlist, mix, AMV, lofi...) no disparan
-revisiones al cambiar de canción; Claude las ve igual en las revisiones periódicas.
-
-## Capturas guardadas
-
-Con `guardar_capturas = true` (`[general]`), la captura de pantalla y la foto de la cámara de cada
-revisión quedan en `sesiones/<sesión>/capturas/` y el reporte las enlaza (🖥 / 📷). También quedan
-`vigilante.log`, `eventos.jsonl` y `estadisticas.json`. Con `false`, la foto se borra después de analizarla.
-
-## Uso por terminal
-
-```bash
-cd ~/Projects/anti-procrastinacion
-uv run python -m vigilante --test                 # clase simulada de 5 min, castigos fuertes simulados
-uv run python -m vigilante --test --castigos      # igual, pero cierra pestañas de verdad
-uv run python -m vigilante --test --minutos 8     # más larga (para ver síntesis y evaluación)
-uv run python -m vigilante                        # modo real: horario + sesiones de Super Productivity
-uv run python -m vigilante --solo-sp              # solo sesiones de foco de Super Productivity
-uv run python -m vigilante --clase "Materia X" --minutos 120   # clase virtual ya (lo que usa la app)
-uv run python -m vigilante --solo-sp --una-vez --plan '{"tipo":"pomodoro","cantidad":2}'
-```
-
-Cada sesión queda en `sesiones/<fecha>_<materia>/`:
-
-| Archivo | Qué tiene |
-|---|---|
-| `reporte.md` | El reporte de la clase |
-| `eventos.jsonl` | Todo lo que pasó |
-| `diapositivas/` | Capturas de la clase |
-| `estadisticas.json` | Consumo |
-
-## Configuración (`config.toml`)
-
-- `[[clases]]`: horario semanal (día, inicio, fin, materia, descripción y `modelo_evaluacion` opcional).
-- `[listas]`: apps y títulos permitidos, prohibidos y sospechosos, y `nunca_matar`.
-- `[modelos]`: modelo y effort por nivel. Medido: el effort casi no cambia nada en Haiku. En Sonnet,
-  `low` gasta un 35% menos de salida que el default.
-- `[intervalos]`, `[disparadores]` y `[umbrales]`: frecuencia de revisión y sensibilidad.
-- `[camara]`: dispositivo y umbrales. Calibrar con `uv run python -m vigilante.camara 20`:
-  - la primera muestra es la referencia;
-  - moverse y agarrar el celular cambia el valor de `cambio_ref`.
-- `[personal]`: tus objetivos y fechas. Claude los usa para los mensajes disuasivos.
-- `[superproductivity]`: sesiones de estudio (ver abajo).
-
-En producción (fase 6), la config va a vivir en `/etc/anti-procrastinacion/config.toml` y solo la va a
-poder editar root.
-
-## Integración con Super Productivity
-
-El plugin **Vigilante bridge** (`superproductivity-plugin/`) escribe en
-`~/.local/state/vigilante/superproductivity.json` la tarea en curso y el estado del modo foco:
-`sesion`, `pausa`, `descanso` o `inactivo`. No manda nada a internet.
-
-- **Cuándo vigila:** si le das play a una tarea con la etiqueta `estudio` (las subtareas heredan la
-  etiqueta de la madre) **o** si arrancás el modo foco de SP con cualquier tarea. La "materia" pasa a
-  ser tu tarea (título, notas, proyecto y subtareas), así Claude juzga si lo que mirás tiene que ver con
-  lo que dijiste que ibas a hacer.
-- **Descansos y pausas:** no vigila. Pasado el límite (el descanso de SP, o `pausa_minutos` si pausaste
-  el timer), salta un popup "VOLVÉ" cada `recordar_cada_minutos`, cada vez más duro. Si la pausa supera
-  `max_pausa_minutos` (30), la sesión se cierra como **abandonada**.
-- **Al terminar:** mini evaluación (`preguntas = 3`) y reporte. Si cancelás la sesión antes, queda registrado.
-- **Durante una clase:** la tarea de SP se suma como contexto.
-- **Filtro:** con `solo_etiquetas = ["estudio"]` solo vigila las tareas con esa etiqueta.
-
-**Instalar el plugin:**
+### Install the plugin
 
 ```bash
 cd superproductivity-plugin && python3 -c "import zipfile; z=zipfile.ZipFile('../vigilante-bridge.zip','w'); [z.write(f) for f in ['manifest.json','plugin.js','icon.svg']]"
 ```
 
-Después, en Super Productivity:
+Then, in Super Productivity:
 
-1. Entrá a Ajustes → Plugins y cargá `vigilante-bridge.zip`.
-2. Activalo.
-3. Aceptá el permiso de **ejecución de Node**. El plugin solo lo usa para escribir ese archivo con `fs`.
+1. Go to Settings → Plugins and load `vigilante-bridge.zip`.
+2. Enable it.
+3. Accept the **Node execution** permission. The plugin only uses it to write that file with `fs`.
 
-**Canal de comandos (para que Claude organice tus tareas).** El plugin lee
-`~/.local/state/vigilante/sp_comandos.json` cada 5 s y ejecuta los comandos con la API oficial:
+Plugin version: 0.7.0. To update it: `Choose Plugin File` with the new zip (it replaces the old one) and accept
+the Node permission again. **After updating the plugin, restart Super Productivity:** the old version stays
+loaded and keeps answering commands (since 0.6.1 it switches itself off when unloaded).
 
-| Comando | Qué hace |
+### Command channel (so Claude can organize your tasks)
+
+The plugin reads `~/.local/state/vigilante/sp_comandos.json` every 5 s and runs the commands through the
+official API:
+
+| Command | What it does |
 |---|---|
-| `addTag` | Crea una etiqueta |
-| `addProject` | Crea un proyecto |
-| `addTask` | Crea una tarea, con proyecto, etiquetas, `padre` para subtareas, `dueDay` y estimación |
-| `updateTask` | Cambia una tarea |
-| `startTask` | Le da play a una tarea |
-| `moverTiempo` | Mueve minutos registrados de un día de una tarea a otras (`desde`, `dia`, `hacia`) |
-| `startFocus` / `stopFocus` | Pensados para el timer de foco, pero SP 19.3 no permite esas acciones a los plugins |
-| `exportar` | Escribe todas las tareas en `sp_export.json` |
+| `addTag` | Creates a tag |
+| `addProject` | Creates a project |
+| `addTask` | Creates a task, with project, tags, `padre` (parent) for subtasks, `dueDay` and estimate |
+| `updateTask` | Changes a task |
+| `startTask` | Presses play on a task |
+| `moverTiempo` | Moves tracked minutes of one day from one task to others (`desde`, `dia`, `hacia`) |
+| `startFocus` / `stopFocus` | Meant for the focus timer, but SP 19.3 doesn't let plugins perform those actions |
+| `exportar` | Writes all tasks to `sp_export.json` |
 
 ```bash
-uv run python -m vigilante.sp_cmd exportar               # ver tareas, proyectos y etiquetas
-uv run python -m vigilante.sp_cmd archivo comandos.json  # aplicar una lista de comandos
+uv run python -m vigilante.sp_cmd export               # see tasks, projects and tags
+uv run python -m vigilante.sp_cmd file commands.json   # apply a list of commands
 ```
 
-**Probar sin SP:**
+**Try it without SP:**
 
 ```bash
-uv run python -m vigilante.sp sesion "Ejercicios de la guía 3" "Materia X"
-uv run python -m vigilante.sp descanso
-uv run python -m vigilante.sp inactivo
-uv run python -m vigilante.sp play "Leer apunte" "Materia Y"   # timer de una tarea de estudio, sin modo foco
+uv run python -m vigilante.sp session "Exercises from worksheet 3" "Subject A"
+uv run python -m vigilante.sp break
+uv run python -m vigilante.sp idle
+uv run python -m vigilante.sp play "Read notes" "Subject B"   # a study task's timer, without focus mode
 uv run python -m vigilante.sp stop
 ```
 
-Versión del plugin: 0.7.0. Para actualizarlo: `Choose Plugin File` con el zip nuevo (reemplaza al
-anterior) y volver a aceptar el permiso de Node.
+## Saving tokens
 
-## Consumo medido (2026-11-30)
+Using a subscription instead of an API key hides the cost, but limits are real. The design keeps the number of
+Claude calls and their size down:
 
-- Por llamada: ~3.500 tokens de entrada (~750 son las dos imágenes) y ~1.100–1.400 de salida en Haiku
-  (razona por su cuenta; no se puede apagar). En Sonnet son ~400–600 de salida.
-- Clase de 2,5 h, concentrado la mayor parte del tiempo: unas 60–75 llamadas antes de los disparadores.
-  Con disparadores, la revisión periódica es cada 240–420 s, así que deberían ser bastante menos
-  (falta medirlo en una clase real).
-- Probado y descartado: el Haiku anterior (`claude-haiku-4-5`) tardó 40 s, gastó 3.850 tokens de salida y
-  no supo decidir.
+- **Local first.** Level 0 and the YOLOX detector are free and decide *when* to call Claude. Triggers (new
+  window, camera change, phone seen, empty chair) bring a review forward; without them, reviews are rare (7–12
+  min).
+- **Screen-hash skipping.** Every screenshot gets a perceptual hash (dHash). If the screen didn't change
+  (distance <= `hash_distancia`) and the detector sees you in the chair with no phone, the review is skipped
+  (`saltear_revisiones`, with at most `max_salteos_seguidos` skips in a row so Haiku still sees the camera).
+- **Cheap model first.** Haiku does the routine reviews; Sonnet only steps in on doubt, low confidence, cheats
+  or strong punishments.
+- **Effort settings.** `[modelos]` has an effort per level (`effort_rutina`, `effort_escalamiento`,
+  `effort_sintesis`...). Synthesis runs at `low`, escalation at `medium` (it has the last word on punishments, so
+  don't go below that).
+- **Lean calls.** No `CLAUDE.md`, no MCP, a custom system prompt and `--tools ""`: ~1k tokens of overhead
+  instead of ~9.5k per call. The camera image is resized (`ancho_claude`, 480 px by default).
+- **Text-only where possible.** The activity-log classifier and the periodic evaluation send no images.
 
-## Instalar y desinstalar
+Measured on 2026-11-30:
 
-- **App, ícono y bitácora** (sin sudo): `bash instalar/instalar_app.sh`
-- **Modelo del detector:** ver "Detector local".
-- **Plugin de Super Productivity:** ver "Integración con Super Productivity".
-- **Guardián** (con sudo): `sudo bash instalar/instalar_guardian.sh`. Para desinstalarlo:
-  `sudo bash instalar/desinstalar_guardian.sh`.
-- **Datos personales** (nombre, objetivos, fechas, sitios de tu facultad): en `config.local.toml`, que no
-  se sube a git y pisa los valores de `config.toml`.
+- Per call: ~3,500 input tokens (~750 are the two images) and ~1,100–1,400 output tokens on Haiku (it reasons on
+  its own and that can't be switched off). On Sonnet ~400–600 output tokens.
+- A 2.5 h class, focused most of the time: about 60–75 calls before triggers existed. With triggers the periodic
+  review is every 7–12 min, so it should be quite a lot fewer (not yet measured in a real class).
+- Tried and discarded: the previous Haiku (`claude-haiku-4-5`) took 40 s, spent 3,850 output tokens and could not
+  decide.
+
+## Privacy
+
+- **Everything stays on your machine except the Claude calls.** The detector, the activity log, the daily plan,
+  the dashboard and the guardian are local.
+- The camera photo is deleted as soon as it is analyzed; only the verdict is kept (unless you set
+  `guardar_capturas = true`).
+- The activity log records **whether** you use keyboard or mouse, never which keys.
+- The unknown-window classifier sends Claude **text only** (titles and subjects).
+- Claude calls don't load `CLAUDE.md` or settings, and `--tools ""` means Claude can only look and answer.
+- Personal data (name, goals, dates, school sites) lives in `config.local.toml`, which is not tracked by git.
+  Sessions, models and local config are git-ignored.
+- The Super Productivity plugin writes local files only and sends nothing to the internet.
+
+## Requirements
+
+- Arch Linux (or similar) with **Hyprland** (Wayland): window list and control use `hyprctl`, screenshots use
+  `grim`.
+- Python 3.12+ managed with [uv](https://docs.astral.sh/uv/) (numpy, OpenCV and Pillow are installed from
+  `pyproject.toml`), plus the system `python3` with Tk for the GUIs.
+- The [Claude Code](https://claude.com/claude-code) CLI, logged in with a subscription (`claude -p` must work).
+- A webcam (`/dev/video0` by default).
+- [Super Productivity](https://super-productivity.com/) (optional, but needed for study sessions driven by tasks).
+- `systemd` (user services, plus a system service for the guardian) and `notify-send`.
+- The detector model `models/yolox_s.onnx` (36 MB, not in git):
+
+```bash
+curl -L -o models/yolox_s.onnx https://github.com/opencv/opencv_zoo/raw/main/models/object_detection_yolox/object_detection_yolox_2022nov.onnx
+```
+
+## Installation
+
+```bash
+git clone <this repo> ~/Projects/anti-procrastinacion
+cd ~/Projects/anti-procrastinacion
+uv sync
+```
+
+1. **App, icon and activity log** (no sudo): `bash instalar/instalar_app.sh`. It installs the app-menu entry and
+   the icon, and enables the `vigilante-bitacora` user service. To disable the service:
+   `systemctl --user disable --now vigilante-bitacora`.
+2. **Detector model:** see [Requirements](#requirements).
+3. **Super Productivity plugin:** see [Install the plugin](#install-the-plugin).
+4. **Guardian** (with sudo): `sudo bash instalar/instalar_guardian.sh`. To uninstall:
+   `sudo bash instalar/desinstalar_guardian.sh`.
+5. **Personal data** (name, goals, dates): in `config.local.toml`.
+
+## Configuration
+
+Everything is in `config.toml`. Personal values go in **`config.local.toml`**, which is not tracked by git and
+**overrides `config.toml` section by section**. If `/etc/anti-procrastinacion/config.toml` exists it is used as the
+base instead (the intention is a root-only file; see [Roadmap](#roadmap)).
+
+Section and key names are Spanish (they are a data format); here is what they mean:
+
+| Section | What it configures |
+|---|---|
+| `[general]` | **`language = "en" \| "es"`**: language of popups, app, reports and the prompts sent to Claude (default `en`). `carpeta_sesiones` (sessions folder), `tick_segundos` (level-0 period), `saltear_revisiones` / `max_salteos_seguidos` (skipping), `auditoria` (end audit), `guardar_capturas` |
+| `[[clases]]` | Weekly schedule: `dia`, `inicio`, `fin`, `materia` (subject), `descripcion`, optional `modelo_evaluacion` |
+| `[listas]` | `apps_permitidas`, `titulos_permitidos`, `apps_prohibidas`, `titulos_prohibidos`, `titulos_musica`, `titulos_sospechosos`, `nunca_matar` (apps that only get a popup) |
+| `[modelos]` | Model per level (`rutina`, `escalamiento`, `sintesis`, `evaluacion`, `auditoria`, `auditoria_opus`, `evaluacion_periodica`), `effort_*` for each, `timeout_segundos` |
+| `[intervalos]` | Review ranges (`revision_min/max/tope`, `alerta_min/max`), synthesis and capture periods, `adelanto_sospecha` |
+| `[disparadores]` | Triggers: `activos`, `espera_segundos`, `min_entre_segundos`, `ventana_nueva`, `camara_umbral` |
+| `[detector]` | YOLOX: `activo`, `umbral_minimo`, `umbral_celular`, `umbral_prob`, `muestras_celular`, `segundos_ausente`, `ignorar_minutos` |
+| `[confianza]` | Trust: `baja_falta` (-0.5), `recupera` (+0.25), `gracia_segundos` (40) |
+| `[umbrales]` | `confianza_minima` (below it, escalate to Sonnet), `hash_distancia` (dHash distance for "screen unchanged") |
+| `[camara]` | Device, resolution, `ancho_claude`, covered/frozen thresholds, sampling periods, keep-open in study |
+| `[musica]` | `tolerancia`, `olvido_minutos` |
+| `[castigos]` | `reset_minutos` (strike counter drops every N focused minutes), `sonido` |
+| `[personal]` | `quien`, `objetivos`, `proximas_fechas`, `debilidades`: Claude uses them for deterrent messages |
+| `[superproductivity]` | `activo`, `etiquetas_estudio`, `proyectos_estudio`, `solo_etiquetas`, `solo_proyectos`, break/pause limits, `evaluacion`, `preguntas` |
+| `[plan]` | `pomodoro_minutos`, `descanso_minutos`, `descanso_largo_minutos` |
+| `[plan_diario]` | Daily plan: `desde`, `hora_inicio`, `hora_limite`, `tolerancia_ritmo`, `recordar_cada_min`, `interes`, `deuda_en_sp`, `objetivo_desde_sp`, `deuda_maxima_min`; `[plan_diario.objetivo_min]` = minutes per weekday |
+| `[evaluacion_periodica]` | `activa`, `cada_dias`, `hora` |
+| `[bitacora]` | Activity log: `ausente_s`, `muerto_ventana_s`, `muerto_cambios`, `clasificar_cada_horas`, `clasificar_minimo_min`, study/leisure app and title lists |
+| `[reportes]`, `[telegram]` | Report name; Telegram is a placeholder (see [Roadmap](#roadmap)) |
+
+Example `config.local.toml`:
+
+```toml
+[general]
+language = "en"
+
+[personal]
+quien = "university student"
+objetivos = ["pass this term's courses"]
+proximas_fechas = ["Subject A midterm: 2027-04-15"]
+debilidades = ["YouTube", "the phone"]
+```
+
+**Camera calibration:** `uv run python -m vigilante.camera 20`. The first sample is the reference; moving around or
+picking up the phone changes the `cambio_ref` value.
+
+## Usage (CLI)
+
+```bash
+cd ~/Projects/anti-procrastinacion
+uv run python -m vigilante --test                       # simulated 5-minute class, strong punishments simulated
+uv run python -m vigilante --test --punishments         # same, but really closes tabs
+uv run python -m vigilante --test --minutes 8           # longer (to see synthesis and quiz)
+uv run python -m vigilante                              # real mode: schedule + Super Productivity sessions
+uv run python -m vigilante --sp-only                    # only Super Productivity focus sessions
+uv run python -m vigilante --lesson "Subject A" --minutes 120   # virtual class right now (what the app uses)
+uv run python -m vigilante --sp-only --once --plan '{"tipo":"pomodoro","cantidad":2}'
+```
+
+The old Spanish flags (`--minutos`, `--castigos`, `--solo-sp`, `--sin-castigos`, `--clase`, `--descripcion`,
+`--una-vez`) still work as aliases.
+
+Other entry points:
+
+| Command | What it does |
+|---|---|
+| `python -m vigilante.activity_log run \| today \| summary YYYY-MM-DD \| classify [min]` | Run the activity-log service (default), print today, print one day, classify unknown windows |
+| `python -m vigilante.panel --open` | Build and open the "My day" dashboard |
+| `python -m vigilante.daily_plan` | Print today's plan status |
+| `python -m vigilante.periodic_evaluation` | Run Claude's periodic evaluation by hand |
+| `python -m vigilante.learning import \| train \| status \| session` | Phone-filter training (`session` = guided photo session) |
+| `python -m vigilante.detector 10` / `python -m vigilante.camera 20` | Test the detector / calibrate the camera (N samples) |
+| `python -m vigilante.sp_cmd export \| file <json>` | Super Productivity command channel |
+| `python -m vigilante.sp session\|break\|pause\|idle\|play\|stop ...` | Simulate Super Productivity state |
+
+The old Spanish verbs (`registrar`, `hoy`, `resumen`, `clasificar`, `importar`, `entrenar`, `estado`, `sesion`,
+`exportar`, `archivo`, `--abrir`) are still accepted. The systemd unit still calls `registrar`.
+
+### Session output
+
+Each session leaves a folder `sesiones/<date>_<subject>/`:
+
+| File | What is in it |
+|---|---|
+| `reporte.md` | The class / session report |
+| `eventos.jsonl` | Everything that happened |
+| `diapositivas/` | Class slide captures |
+| `capturas/` | Screen + camera of each review (if `guardar_capturas = true`) |
+| `estadisticas.json` | Token usage and counters |
+| `vigilante.log` | Log |
+
+## Project layout
+
+```
+anti-procrastinacion/
+├── config.toml                  # public configuration (config.local.toml overrides it, git-ignored)
+├── vigilante/
+│   ├── __main__.py              # the watchdog: main loop (Watcher), levels 0-3, sessions
+│   ├── app.py                   # Tk desktop app (virtual class / study / plan tabs)
+│   ├── actions.py               # popups, sound, close tab / window, kill process
+│   ├── punishments.py           # strike counter and escalation
+│   ├── screen.py                # screenshots, active/visible windows, dHash, window classification
+│   ├── camera.py                # webcam: capture, covered / frozen / change analysis
+│   ├── detector.py              # YOLOX phone/person detector
+│   ├── learning.py              # self-learning "phone in use" filter (logistic regression)
+│   ├── review.py                # Claude review: context, verdict schema, Haiku → Sonnet
+│   ├── synthesis.py             # topic summary, quiz, grading, time split
+│   ├── audit.py                 # end-of-session audit and parameter adjustments
+│   ├── report.py                # Markdown session report
+│   ├── session_log.py           # session folder, events JSONL, logging
+│   ├── claude_cli.py            # thin wrapper around `claude -p`
+│   ├── plan.py / plan_gui.py    # Pomodoro / flow plans and the plan chooser window
+│   ├── activity_log.py          # all-day activity log (bitacora.py is a compatibility shim)
+│   ├── daily_plan.py            # daily target, debt, streak, popups
+│   ├── periodic_evaluation.py   # evaluation by Claude every N days, floor
+│   ├── panel.py                 # "My day" HTML dashboard
+│   ├── sp.py / sp_cmd.py        # Super Productivity state and command channel
+│   ├── evaluation_gui.py        # quiz window
+│   ├── popup.py                 # popup windows
+│   ├── config.py                # config loading (config.toml + config.local.toml)
+│   └── i18n.py                  # language selection (en / es)
+├── superproductivity-plugin/    # "Vigilante bridge" plugin (manifest.json, plugin.js, icon.svg)
+├── instalar/                    # install scripts, systemd units, guardian, desktop entry, icon
+└── models/                      # yolox_s.onnx, labelled dataset, learned filter (git-ignored)
+```
+
+## Where the data lives
+
+| What | Where |
+|---|---|
+| Sessions (reports, events, captures) | `sesiones/` in the project (git-ignored) |
+| Live state, preferences, adjustments, SP channel | `~/.local/state/vigilante/` |
+| Activity log (`bitacora/crudo/` samples kept 7 days, `bitacora/dias/` daily summaries kept) | `~/.local/share/vigilante/bitacora/` |
+| Daily plan history, plan config, dashboard | `~/.local/share/vigilante/` (`plan_diario.json`, `plan_config.json`, `panel.html`) |
+| Claude evaluations and daily SP / config snapshots | `~/.local/share/vigilante/evaluaciones/`, `~/.local/share/vigilante/fotos/` |
+| Detector model, dataset, learned filter | `models/` in the project (git-ignored) |
+| Guardian log | `/var/log/vigilante/guardian.log` |
+| Personal config | `config.local.toml` (git-ignored) |
+
+## Roadmap
+
+Pending (not implemented yet):
+
+- **Phase 5: system-level site blocking.**
+- **Phase 6: root-only configuration**, so `config.toml` can't be edited by you (the loader already prefers
+  `/etc/anti-procrastinacion/config.toml` if present; the hardening is what's missing).
+- **Phase 7: reports by Telegram.** The `[telegram]` section exists but is disabled and does nothing yet.
+- Measure the real number of calls in a class with triggers enabled.

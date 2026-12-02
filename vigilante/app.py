@@ -1,11 +1,11 @@
 """Vigilante: small desktop app (runs with the system python3, its Tk has real fonts).
 
 Two modes:
-  - Clase virtual : pick the subject and length, starts the class watcher now.
-  - Estudiar      : lists the Super Productivity tasks tagged "estudio", you pick
-                    one and a plan; the app starts that task in SP (opens SP if
-                    needed) and the watcher follows the session.
-While a session runs it shows the live status, and "Detener" stops it (recorded).
+  - Virtual lesson : pick the subject and length, starts the lesson watcher now.
+  - Study          : lists the Super Productivity tasks tagged "estudio", you pick
+                     one and a plan; the app starts that task in SP (opens SP if
+                     needed) and the watcher follows the session.
+While a session runs it shows the live status, and "Stop" stops it (recorded).
 
 Launch: from the Hyprland launcher ("Vigilante"), or
     /usr/bin/python3 ~/Projects/anti-procrastinacion/vigilante/app.py
@@ -22,82 +22,83 @@ import tkinter as tk
 import tomllib
 from tkinter import ttk
 
-AQUI = os.path.dirname(os.path.abspath(__file__))
-RAIZ = os.path.dirname(AQUI)
-sys.path.insert(0, RAIZ)
-sys.path.insert(0, AQUI)
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+sys.path.insert(0, HERE)
 
-from popup import ajustar_ventana  # noqa: E402
+from popup import fit_window  # noqa: E402
 from vigilante import sp_cmd  # noqa: E402  (stdlib only)
+from vigilante.i18n import tr  # noqa: E402
 
-PYTHON = os.path.join(RAIZ, ".venv", "bin", "python")
-ESTADO = os.path.expanduser("~/.local/state/vigilante/estado_vigilante.json")
-PREFERENCIAS = os.path.expanduser("~/.local/state/vigilante/preferencias.json")
+PYTHON = os.path.join(ROOT, ".venv", "bin", "python")
+STATE_FILE = os.path.expanduser("~/.local/state/vigilante/estado_vigilante.json")
+PREFERENCES_FILE = os.path.expanduser("~/.local/state/vigilante/preferencias.json")
 
 
-def leer_preferencias():
+def read_preferences():
     try:
-        with open(PREFERENCIAS) as f:
+        with open(PREFERENCES_FILE) as f:
             return json.load(f)
     except (OSError, json.JSONDecodeError):
         return {}
 
 
-def leer_json(ruta):
+def read_json(path):
     try:
-        with open(ruta) as f:
+        with open(path) as f:
             return json.load(f)
     except (OSError, json.JSONDecodeError):
         return None
 
 
-def guardar_preferencias(datos):
+def save_preferences(data):
     """Merge with the saved ones (each switch saves only its own key)."""
-    todo = leer_preferencias()
-    todo.update(datos)
-    os.makedirs(os.path.dirname(PREFERENCIAS), exist_ok=True)
-    with open(PREFERENCIAS, "w") as f:
-        json.dump(todo, f)
-LOG = os.path.join(RAIZ, "sesiones", "app_ultimo.log")
+    everything = read_preferences()
+    everything.update(data)
+    os.makedirs(os.path.dirname(PREFERENCES_FILE), exist_ok=True)
+    with open(PREFERENCES_FILE, "w") as f:
+        json.dump(everything, f)
+LOG = os.path.join(ROOT, "sesiones", "app_ultimo.log")
 
-FONDO = "#14161a"
+BG = "#14161a"
 PANEL = "#1d2026"
-TEXTO = "#e8e8e8"
-GRIS = "#8a8f98"
-AZUL = "#4da3ff"
-ROJO = "#ff5a5a"
-VERDE = "#3ecf8e"
+TEXT = "#e8e8e8"
+GRAY = "#8a8f98"
+BLUE = "#4da3ff"
+RED = "#ff5a5a"
+GREEN = "#3ecf8e"
 
 
-def cargar_config():
-    ruta = "/etc/anti-procrastinacion/config.toml"
-    if not os.path.exists(ruta):
-        ruta = os.path.join(RAIZ, "config.toml")
-    with open(ruta, "rb") as f:
+def load_config():
+    path = "/etc/anti-procrastinacion/config.toml"
+    if not os.path.exists(path):
+        path = os.path.join(ROOT, "config.toml")
+    with open(path, "rb") as f:
         return tomllib.load(f)
 
 
-def leer_estado():
+def read_state():
     """Status written by the watcher, or None if no watcher is alive."""
     try:
-        with open(ESTADO) as f:
+        with open(STATE_FILE) as f:
             d = json.load(f)
     except (OSError, json.JSONDecodeError):
         return None
     pid = d.get("pid", 0)
-    vivo = False
+    alive = False
     if pid:
         try:
             os.kill(pid, 0)
-            vivo = True
+            alive = True
         except OSError:
-            vivo = False
-    if not vivo or d.get("estado") == "terminado":
+            alive = False
+    if not alive or d.get("estado") == "terminado":
         return None
     return d
 
 
-def sp_abierto():
+def sp_is_open():
     r = subprocess.run(["pgrep", "-f", "[s]uper-productivity/app.asar|/usr/bin/super-productivity|electron.*super-pro"],
                        capture_output=True)
     return r.returncode == 0
@@ -105,580 +106,628 @@ def sp_abierto():
 
 class App:
     def __init__(self):
-        self.cfg = cargar_config()
-        self.proceso = None
-        self.tareas = []          # (id, title shown) of study tasks
-        self.confirmar = False    # "Detener" needs two clicks
+        self.cfg = load_config()
+        self.process = None
+        self.tasks = []           # (id, title shown) of study tasks
+        self.confirm = False      # "Stop" needs two clicks
 
-        self.raiz = tk.Tk(className="vigilante-app")
-        self.raiz.title("Vigilante")
-        self.raiz.configure(bg=FONDO)
-        threading.Thread(target=ajustar_ventana, args=("vigilante-app", 900, 880, False), daemon=True).start()
+        self.root = tk.Tk(className="vigilante-app")
+        self.root.title("Vigilante")
+        self.root.configure(bg=BG)
+        threading.Thread(target=fit_window, args=("vigilante-app", 900, 880, False), daemon=True).start()
 
-        estilo = ttk.Style()
-        estilo.theme_use("clam")
-        estilo.configure("TCombobox", fieldbackground=PANEL, background=PANEL, foreground=TEXTO)
+        style = ttk.Style()
+        style.theme_use("clam")
+        style.configure("TCombobox", fieldbackground=PANEL, background=PANEL, foreground=TEXT)
 
-        tk.Label(self.raiz, text="👁  Vigilante", bg=FONDO, fg=AZUL, font=("Sans", -38, "bold")).pack(pady=(20, 4))
-        self.lbl_estado = tk.Label(self.raiz, text="", bg=FONDO, fg=GRIS, font=("Sans", -20), wraplength=840,
-                                   justify="center")
-        self.lbl_estado.pack(pady=(0, 4))
-        # Daily plan progress (written every minute by the bitácora service)
-        self.lbl_plan = tk.Label(self.raiz, text="", bg=FONDO, fg=GRIS, font=("Sans", -19, "bold"))
+        tk.Label(self.root, text="👁  Vigilante", bg=BG, fg=BLUE, font=("Sans", -38, "bold")).pack(pady=(20, 4))
+        self.lbl_state = tk.Label(self.root, text="", bg=BG, fg=GRAY, font=("Sans", -20), wraplength=840,
+                                  justify="center")
+        self.lbl_state.pack(pady=(0, 4))
+        # Daily plan progress (written every minute by the activity log service)
+        self.lbl_plan = tk.Label(self.root, text="", bg=BG, fg=GRAY, font=("Sans", -19, "bold"))
         self.lbl_plan.pack(pady=(0, 10))
 
         # Mode buttons
-        modos = tk.Frame(self.raiz, bg=FONDO)
-        modos.pack(pady=6)
-        self.btn_clase = tk.Button(modos, text="🎓  Clase virtual", font=("Sans", -24, "bold"), width=16,
-                                   bg=PANEL, fg=TEXTO, command=lambda: self.mostrar("clase"))
-        self.btn_clase.pack(side="left", padx=8, ipady=8)
-        self.btn_estudio = tk.Button(modos, text="📚  Estudiar", font=("Sans", -24, "bold"), width=16,
-                                     bg=PANEL, fg=TEXTO, command=lambda: self.mostrar("estudio"))
-        self.btn_estudio.pack(side="left", padx=8, ipady=8)
-        self.btn_plan = tk.Button(modos, text="📅  Plan", font=("Sans", -24, "bold"), width=9,
-                                  bg=PANEL, fg=TEXTO, command=lambda: self.mostrar("plan"))
+        modes = tk.Frame(self.root, bg=BG)
+        modes.pack(pady=6)
+        self.btn_lesson = tk.Button(modes, text=tr("🎓  Clase virtual", "🎓  Virtual lesson"),
+                                    font=("Sans", -24, "bold"), width=16,
+                                    bg=PANEL, fg=TEXT, command=lambda: self.show("clase"))
+        self.btn_lesson.pack(side="left", padx=8, ipady=8)
+        self.btn_study = tk.Button(modes, text=tr("📚  Estudiar", "📚  Study"), font=("Sans", -24, "bold"), width=16,
+                                   bg=PANEL, fg=TEXT, command=lambda: self.show("estudio"))
+        self.btn_study.pack(side="left", padx=8, ipady=8)
+        self.btn_plan = tk.Button(modes, text="📅  Plan", font=("Sans", -24, "bold"), width=9,
+                                  bg=PANEL, fg=TEXT, command=lambda: self.show("plan"))
         self.btn_plan.pack(side="left", padx=8, ipady=8)
 
-        self.inicio_proceso = 0.0
-        self.pausar_espera = False   # True while the class watcher runs (no SP waiting watcher)
+        self.process_start = 0.0
+        self.pause_waiting = False   # True while the lesson watcher runs (no SP waiting watcher)
 
-        # Evaluation at the end: on/off (read by the watcher when the session ends)
-        self.evaluacion = tk.BooleanVar(value=leer_preferencias().get("evaluacion", True))
-        self.evaluacion.trace_add("write", lambda *a: guardar_preferencias({"evaluacion": self.evaluacion.get()}))
+        # Quiz at the end: on/off (read by the watcher when the session ends)
+        self.quiz = tk.BooleanVar(value=read_preferences().get("evaluacion", True))
+        self.quiz.trace_add("write", lambda *a: save_preferences({"evaluacion": self.quiz.get()}))
         # End-of-session audit (a big model reviews the logs and tunes the system), and with Opus or Sonnet
-        prefs = leer_preferencias()
-        self.auditoria = tk.BooleanVar(value=prefs.get("auditoria", True))
-        self.auditoria.trace_add("write", lambda *a: guardar_preferencias({"auditoria": self.auditoria.get()}))
-        self.auditoria_opus = tk.BooleanVar(value=prefs.get("auditoria_opus", False))
-        self.auditoria_opus.trace_add("write",
-                                      lambda *a: guardar_preferencias({"auditoria_opus": self.auditoria_opus.get()}))
+        prefs = read_preferences()
+        self.audit = tk.BooleanVar(value=prefs.get("auditoria", True))
+        self.audit.trace_add("write", lambda *a: save_preferences({"auditoria": self.audit.get()}))
+        self.audit_opus = tk.BooleanVar(value=prefs.get("auditoria_opus", False))
+        self.audit_opus.trace_add("write",
+                                  lambda *a: save_preferences({"auditoria_opus": self.audit_opus.get()}))
 
-        self.cuerpo = tk.Frame(self.raiz, bg=FONDO)
-        self.cuerpo.pack(fill="both", expand=True, padx=30, pady=10)
-        self.armar_clase()
-        self.armar_estudio()
-        self.armar_corriendo()
-        self.armar_plan()
+        self.body = tk.Frame(self.root, bg=BG)
+        self.body.pack(fill="both", expand=True, padx=30, pady=10)
+        self.build_lesson()
+        self.build_study()
+        self.build_running()
+        self.build_plan()
 
-        self.mostrar("plan" if "--plan" in sys.argv else "estudio")
-        self.asegurar_espera()
-        self.actualizar()
-        self.raiz.mainloop()
+        self.show("plan" if "--plan" in sys.argv else "estudio")
+        self.ensure_waiting()
+        self.update()
+        self.root.mainloop()
 
     # ------------------------------------------------------------------ panels
-    def titulo(self, padre, texto):
-        tk.Label(padre, text=texto, bg=FONDO, fg=TEXTO, font=("Sans", -22, "bold")).pack(anchor="w", pady=(10, 4))
+    def heading(self, parent, text):
+        tk.Label(parent, text=text, bg=BG, fg=TEXT, font=("Sans", -22, "bold")).pack(anchor="w", pady=(10, 4))
 
-    def armar_clase(self):
-        f = tk.Frame(self.cuerpo, bg=FONDO)
-        self.f_clase = f
-        self.titulo(f, "Materia")
-        materias = [c["materia"] for c in self.cfg.get("clases", [])]
-        self.cb_materia = ttk.Combobox(f, values=materias, font=("Sans", -22))
-        if materias:
-            self.cb_materia.set(materias[0])
-        self.cb_materia.pack(fill="x")
-        self.titulo(f, "De qué trata (opcional)")
-        self.en_desc = tk.Entry(f, font=("Sans", -20), bg=PANEL, fg=TEXTO, insertbackground=TEXTO)
+    def build_lesson(self):
+        f = tk.Frame(self.body, bg=BG)
+        self.f_lesson = f
+        self.heading(f, tr("Materia", "Subject"))
+        subjects = [c["materia"] for c in self.cfg.get("clases", [])]
+        self.cb_subject = ttk.Combobox(f, values=subjects, font=("Sans", -22))
+        if subjects:
+            self.cb_subject.set(subjects[0])
+        self.cb_subject.pack(fill="x")
+        self.heading(f, tr("De qué trata (opcional)", "What it is about (optional)"))
+        self.en_desc = tk.Entry(f, font=("Sans", -20), bg=PANEL, fg=TEXT, insertbackground=TEXT)
         self.en_desc.pack(fill="x")
-        self.titulo(f, "Duración (minutos)")
-        self.sp_minutos = tk.Spinbox(f, from_=10, to=300, increment=10, font=("Sans", -24), width=6,
-                                     bg=PANEL, fg=TEXTO, buttonbackground=PANEL, insertbackground=TEXTO)
-        self.sp_minutos.delete(0, "end")
-        self.sp_minutos.insert(0, "120")
-        self.sp_minutos.pack(anchor="w")
-        self.switch_evaluacion(f)
-        tk.Button(f, text="Empezar la clase", font=("Sans", -24, "bold"), bg=AZUL, fg="black",
-                  command=self.empezar_clase).pack(pady=25, ipadx=20, ipady=8)
+        self.heading(f, tr("Duración (minutos)", "Duration (minutes)"))
+        self.sp_minutes = tk.Spinbox(f, from_=10, to=300, increment=10, font=("Sans", -24), width=6,
+                                     bg=PANEL, fg=TEXT, buttonbackground=PANEL, insertbackground=TEXT)
+        self.sp_minutes.delete(0, "end")
+        self.sp_minutes.insert(0, "120")
+        self.sp_minutes.pack(anchor="w")
+        self.quiz_switch(f)
+        tk.Button(f, text=tr("Empezar la clase", "Start the lesson"), font=("Sans", -24, "bold"), bg=BLUE, fg="black",
+                  command=self.start_lesson).pack(pady=25, ipadx=20, ipady=8)
 
-    def armar_estudio(self):
-        f = tk.Frame(self.cuerpo, bg=FONDO)
-        self.f_estudio = f
-        fila = tk.Frame(f, bg=FONDO)
-        fila.pack(fill="x")
-        tk.Label(fila, text="Tarea (etiqueta \"estudio\")", bg=FONDO, fg=TEXTO,
+    def build_study(self):
+        f = tk.Frame(self.body, bg=BG)
+        self.f_study = f
+        row = tk.Frame(f, bg=BG)
+        row.pack(fill="x")
+        tk.Label(row, text=tr("Tarea (etiqueta \"estudio\")", "Task (tag \"estudio\")"), bg=BG, fg=TEXT,
                  font=("Sans", -22, "bold")).pack(side="left", pady=(10, 4))
-        tk.Button(fila, text="↻", font=("Sans", -20), bg=PANEL, fg=TEXTO,
-                  command=self.cargar_tareas).pack(side="right")
+        tk.Button(row, text="↻", font=("Sans", -20), bg=PANEL, fg=TEXT,
+                  command=self.load_tasks).pack(side="right")
         # exportselection=False: the selection is not lost when clicking other widgets
-        self.lista = tk.Listbox(f, font=("Sans", -20), height=9, bg=PANEL, fg=TEXTO, selectbackground=AZUL,
-                                selectforeground="black", activestyle="none", highlightthickness=0,
-                                exportselection=False)
-        self.lista.pack(fill="both", expand=True)
+        self.listbox = tk.Listbox(f, font=("Sans", -20), height=9, bg=PANEL, fg=TEXT, selectbackground=BLUE,
+                                  selectforeground="black", activestyle="none", highlightthickness=0,
+                                  exportselection=False)
+        self.listbox.pack(fill="both", expand=True)
 
-        self.titulo(f, "¿Cuánto vas a estudiar?")
+        self.heading(f, tr("¿Cuánto vas a estudiar?", "How long will you study?"))
         self.plan = tk.StringVar(value='{"tipo": "pomodoro", "cantidad": 1}')
-        opciones = tk.Frame(f, bg=FONDO)
-        opciones.pack(anchor="w")
-        valores = [("🍅 1", '{"tipo": "pomodoro", "cantidad": 1}'), ("🍅 2", '{"tipo": "pomodoro", "cantidad": 2}'),
-                   ("🍅 4", '{"tipo": "pomodoro", "cantidad": 4}'), ("🌊 20′", '{"tipo": "flow", "minutos": 20}'),
-                   ("🌊 45′", '{"tipo": "flow", "minutos": 45}'), ("🌊 90′", '{"tipo": "flow", "minutos": 90}')]
-        for texto, valor in valores:
-            tk.Radiobutton(opciones, text=texto, variable=self.plan, value=valor, indicatoron=False, width=6,
-                           font=("Sans", -20, "bold"), bg=PANEL, fg=TEXTO, selectcolor=AZUL,
-                           activebackground=AZUL).pack(side="left", padx=3, ipady=4)
-        tk.Label(opciones, text="  otro:", bg=FONDO, fg=TEXTO, font=("Sans", -20)).pack(side="left")
-        self.en_otro = tk.Entry(opciones, width=4, font=("Sans", -20), bg=PANEL, fg=TEXTO, insertbackground=TEXTO)
-        self.en_otro.pack(side="left")
-        tk.Label(opciones, text="min", bg=FONDO, fg=TEXTO, font=("Sans", -20)).pack(side="left")
+        options = tk.Frame(f, bg=BG)
+        options.pack(anchor="w")
+        values = [("🍅 1", '{"tipo": "pomodoro", "cantidad": 1}'), ("🍅 2", '{"tipo": "pomodoro", "cantidad": 2}'),
+                  ("🍅 4", '{"tipo": "pomodoro", "cantidad": 4}'), ("🌊 20′", '{"tipo": "flow", "minutos": 20}'),
+                  ("🌊 45′", '{"tipo": "flow", "minutos": 45}'), ("🌊 90′", '{"tipo": "flow", "minutos": 90}')]
+        for text, value in values:
+            tk.Radiobutton(options, text=text, variable=self.plan, value=value, indicatoron=False, width=6,
+                           font=("Sans", -20, "bold"), bg=PANEL, fg=TEXT, selectcolor=BLUE,
+                           activebackground=BLUE).pack(side="left", padx=3, ipady=4)
+        tk.Label(options, text=tr("  otro:", "  other:"), bg=BG, fg=TEXT, font=("Sans", -20)).pack(side="left")
+        self.en_other = tk.Entry(options, width=4, font=("Sans", -20), bg=PANEL, fg=TEXT, insertbackground=TEXT)
+        self.en_other.pack(side="left")
+        tk.Label(options, text="min", bg=BG, fg=TEXT, font=("Sans", -20)).pack(side="left")
 
-        self.switch_evaluacion(f)
-        botones = tk.Frame(f, bg=FONDO)
-        botones.pack(anchor="w", pady=(10, 0))
-        tk.Button(botones, text="📸  Sesión de fotos", font=("Sans", -18), bg=PANEL,
-                  fg=TEXTO, command=self.sesion_fotos).pack(side="left", padx=(0, 10))
-        tk.Button(botones, text="📊  Mi día", font=("Sans", -18), bg=PANEL,
-                  fg=TEXTO, command=self.mi_dia).pack(side="left")
-        tk.Button(f, text="Empezar a estudiar", font=("Sans", -24, "bold"), bg=VERDE, fg="black",
-                  command=self.empezar_estudio).pack(pady=20, ipadx=20, ipady=8)
+        self.quiz_switch(f)
+        buttons = tk.Frame(f, bg=BG)
+        buttons.pack(anchor="w", pady=(10, 0))
+        tk.Button(buttons, text=tr("📸  Sesión de fotos", "📸  Photo session"), font=("Sans", -18), bg=PANEL,
+                  fg=TEXT, command=self.photo_session).pack(side="left", padx=(0, 10))
+        tk.Button(buttons, text=tr("📊  Mi día", "📊  My day"), font=("Sans", -18), bg=PANEL,
+                  fg=TEXT, command=self.my_day).pack(side="left")
+        tk.Button(f, text=tr("Empezar a estudiar", "Start studying"), font=("Sans", -24, "bold"), bg=GREEN, fg="black",
+                  command=self.start_study).pack(pady=20, ipadx=20, ipady=8)
 
-    def switch_evaluacion(self, padre):
-        fila = tk.Frame(padre, bg=FONDO)
-        fila.pack(anchor="w", pady=(12, 0))
-        opciones = ((self.evaluacion, "Evaluación al final"),
-                    (self.auditoria, "Auditoría al final"),
-                    (self.auditoria_opus, "con Opus (más caro)"))
-        for var, texto in opciones:
-            tk.Checkbutton(fila, text=texto, variable=var, font=("Sans", -19), bg=FONDO, fg=TEXTO,
-                           selectcolor=PANEL, activebackground=FONDO,
-                           activeforeground=TEXTO).pack(side="left", padx=(0, 14))
+    def quiz_switch(self, parent):
+        row = tk.Frame(parent, bg=BG)
+        row.pack(anchor="w", pady=(12, 0))
+        options = ((self.quiz, tr("Evaluación al final", "Quiz at the end")),
+                   (self.audit, tr("Auditoría al final", "Audit at the end")),
+                   (self.audit_opus, tr("con Opus (más caro)", "with Opus (more expensive)")))
+        for var, text in options:
+            tk.Checkbutton(row, text=text, variable=var, font=("Sans", -19), bg=BG, fg=TEXT,
+                           selectcolor=PANEL, activebackground=BG,
+                           activeforeground=TEXT).pack(side="left", padx=(0, 14))
 
-    def armar_corriendo(self):
-        f = tk.Frame(self.cuerpo, bg=FONDO)
-        self.f_corriendo = f
+    def build_running(self):
+        f = tk.Frame(self.body, bg=BG)
+        self.f_running = f
         # Trust bar: low trust = Claude reviews more often
-        fila = tk.Frame(f, bg=FONDO)
-        fila.pack(fill="x", pady=(0, 10))
-        tk.Label(fila, text="Confianza", bg=FONDO, fg=TEXTO, font=("Sans", -20, "bold")).pack(side="left")
-        self.barra = tk.Canvas(fila, height=26, bg=PANEL, highlightthickness=0)
-        self.barra.pack(side="left", fill="x", expand=True, padx=12)
-        self.lbl_confianza = tk.Label(fila, text="", bg=FONDO, fg=TEXTO, font=("Sans", -20, "bold"), width=5)
-        self.lbl_confianza.pack(side="left")
-        self.lbl_detalle = tk.Label(f, text="", bg=PANEL, fg=TEXTO, font=("Sans", -20), justify="left",
-                                    anchor="nw", wraplength=800, padx=16, pady=14)
-        self.lbl_detalle.pack(fill="both", expand=True)
-        self.switch_evaluacion(f)
-        self.btn_detener = tk.Button(f, text="Detener", font=("Sans", -22, "bold"), bg=PANEL, fg=ROJO,
-                                     command=self.detener)
-        self.btn_detener.pack(pady=15, ipadx=20, ipady=6)
+        row = tk.Frame(f, bg=BG)
+        row.pack(fill="x", pady=(0, 10))
+        tk.Label(row, text=tr("Confianza", "Trust"), bg=BG, fg=TEXT, font=("Sans", -20, "bold")).pack(side="left")
+        self.bar = tk.Canvas(row, height=26, bg=PANEL, highlightthickness=0)
+        self.bar.pack(side="left", fill="x", expand=True, padx=12)
+        self.lbl_trust = tk.Label(row, text="", bg=BG, fg=TEXT, font=("Sans", -20, "bold"), width=5)
+        self.lbl_trust.pack(side="left")
+        self.lbl_detail = tk.Label(f, text="", bg=PANEL, fg=TEXT, font=("Sans", -20), justify="left",
+                                   anchor="nw", wraplength=800, padx=16, pady=14)
+        self.lbl_detail.pack(fill="both", expand=True)
+        self.quiz_switch(f)
+        self.btn_stop = tk.Button(f, text=tr("Detener", "Stop"), font=("Sans", -22, "bold"), bg=PANEL, fg=RED,
+                                  command=self.stop)
+        self.btn_stop.pack(pady=15, ipadx=20, ipady=6)
 
-    def mostrar(self, cual):
-        for fr in (self.f_clase, self.f_estudio, self.f_corriendo, self.f_plan):
+    def show(self, which):
+        for fr in (self.f_lesson, self.f_study, self.f_running, self.f_plan):
             fr.pack_forget()
-        self.btn_plan.config(bg=AZUL if cual == "plan" else PANEL, fg="black" if cual == "plan" else TEXTO)
-        self.btn_clase.config(bg=AZUL if cual == "clase" else PANEL, fg="black" if cual == "clase" else TEXTO)
-        self.btn_estudio.config(bg=AZUL if cual == "estudio" else PANEL, fg="black" if cual == "estudio" else TEXTO)
-        if cual == "clase":
-            self.f_clase.pack(fill="both", expand=True)
-        elif cual == "estudio":
-            self.f_estudio.pack(fill="both", expand=True)
-            if not self.tareas:
-                self.cargar_tareas()
-        elif cual == "plan":
+        self.btn_plan.config(bg=BLUE if which == "plan" else PANEL, fg="black" if which == "plan" else TEXT)
+        self.btn_lesson.config(bg=BLUE if which == "clase" else PANEL, fg="black" if which == "clase" else TEXT)
+        self.btn_study.config(bg=BLUE if which == "estudio" else PANEL, fg="black" if which == "estudio" else TEXT)
+        if which == "clase":
+            self.f_lesson.pack(fill="both", expand=True)
+        elif which == "estudio":
+            self.f_study.pack(fill="both", expand=True)
+            if not self.tasks:
+                self.load_tasks()
+        elif which == "plan":
             self.f_plan.pack(fill="both", expand=True)
-            self.refrescar_plan()
+            self.refresh_plan()
         else:
-            self.f_corriendo.pack(fill="both", expand=True)
+            self.f_running.pack(fill="both", expand=True)
 
     # ------------------------------------------------------------------ actions
-    def lanzar(self, args):
+    def launch(self, args):
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
-        salida = open(LOG, "a")
-        self.proceso = subprocess.Popen([PYTHON, "-m", "vigilante"] + args, cwd=RAIZ, stdout=salida,
+        output = open(LOG, "a")
+        self.process = subprocess.Popen([PYTHON, "-m", "vigilante"] + args, cwd=ROOT, stdout=output,
                                         stderr=subprocess.STDOUT, start_new_session=True)
-        self.confirmar = False
-        self.inicio_proceso = time.time()
+        self.confirm = False
+        self.process_start = time.time()
 
-    def asegurar_espera(self):
+    def ensure_waiting(self):
         """With the app open there is always a watcher waiting for SP study sessions,
         so starting a task from SP itself is also caught."""
-        if leer_estado() is None and (self.proceso is None or self.proceso.poll() is not None):
-            self.lanzar(["--solo-sp"])
+        if read_state() is None and (self.process is None or self.process.poll() is not None):
+            self.launch(["--sp-only"])
 
-    def parar_vigilante(self):
-        d = leer_estado()
+    def stop_watcher(self):
+        d = read_state()
         pid = d.get("pid", 0) if d else 0
-        if not pid and self.proceso is not None and self.proceso.poll() is None:
-            pid = self.proceso.pid
+        if not pid and self.process is not None and self.process.poll() is None:
+            pid = self.process.pid
         if pid:
             try:
                 os.kill(pid, signal.SIGTERM)
             except OSError:
                 pass
         # Wait until it finished (max 15 s)
-        limite = time.time() + 15
-        while time.time() < limite and leer_estado() is not None:
+        deadline = time.time() + 15
+        while time.time() < deadline and read_state() is not None:
             time.sleep(0.3)
 
-    def empezar_clase(self):
-        materia = self.cb_materia.get().strip()
-        if not materia:
-            self.lbl_estado.config(text="Elegí o escribí la materia.", fg=ROJO)
+    def start_lesson(self):
+        subject = self.cb_subject.get().strip()
+        if not subject:
+            self.lbl_state.config(text=tr("Elegí o escribí la materia.", "Pick or type the subject."), fg=RED)
             return
-        minutos = self.sp_minutos.get().strip()
-        if not minutos.isdigit():
-            minutos = "120"
-        # The waiting SP watcher gives way to the class watcher
-        self.pausar_espera = True
-        self.parar_vigilante()
-        self.lanzar(["--clase", materia, "--minutos", minutos, "--descripcion", self.en_desc.get().strip()])
-        self.mostrar("corriendo")
+        minutes = self.sp_minutes.get().strip()
+        if not minutes.isdigit():
+            minutes = "120"
+        # The waiting SP watcher gives way to the lesson watcher
+        self.pause_waiting = True
+        self.stop_watcher()
+        self.launch(["--lesson", subject, "--minutes", minutes, "--description", self.en_desc.get().strip()])
+        self.show("corriendo")
 
-    def cargar_tareas(self):
-        self.lista.delete(0, "end")
-        self.lista.insert("end", "  Cargando tareas de Super Productivity...")
-        threading.Thread(target=self._cargar_tareas, daemon=True).start()
+    def load_tasks(self):
+        self.listbox.delete(0, "end")
+        self.listbox.insert("end", tr("  Cargando tareas de Super Productivity...",
+                                      "  Loading Super Productivity tasks..."))
+        threading.Thread(target=self._load_tasks, daemon=True).start()
 
-    def _cargar_tareas(self):
-        if not sp_abierto():
-            self.raiz.after(0, lambda: self._mostrar_lista([], "Abriendo Super Productivity..."))
+    def _load_tasks(self):
+        if not sp_is_open():
+            self.root.after(0, lambda: self._show_list([], tr("Abriendo Super Productivity...",
+                                                              "Opening Super Productivity...")))
             subprocess.Popen(["super-productivity"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)
             time.sleep(8)
-        datos = None
-        intento = 0
-        while datos is None and intento < 3:
-            datos = sp_cmd.exportar()
-            intento = intento + 1
-        if datos is None:
-            self.raiz.after(0, lambda: self._mostrar_lista([], "Super Productivity no responde (¿plugin activo?)."))
+        data = None
+        attempt = 0
+        while data is None and attempt < 3:
+            data = sp_cmd.export()
+            attempt = attempt + 1
+        if data is None:
+            self.root.after(0, lambda: self._show_list([], tr("Super Productivity no responde (¿plugin activo?).",
+                                                              "Super Productivity does not answer (plugin enabled?).")))
             return
-        self.datos_sp = datos
-        por_id = {}
-        for t in datos["tareas"]:
-            por_id[t["id"]] = t
-        filas = []
-        for t in datos["tareas"]:
+        self.sp_data = data
+        by_id = {}
+        for t in data["tareas"]:
+            by_id[t["id"]] = t
+        rows = []
+        for t in data["tareas"]:
             if t["hecha"]:
                 continue
-            etiquetas = t["etiquetas"]
-            padre = por_id.get(t["padre"]) if t["padre"] else None
-            if padre:
-                etiquetas = etiquetas + padre["etiquetas"]
-            if "estudio" not in etiquetas:
+            tags = t["etiquetas"]
+            parent = by_id.get(t["padre"]) if t["padre"] else None
+            if parent:
+                tags = tags + parent["etiquetas"]
+            if "estudio" not in tags:
                 continue
-            if padre:
-                filas.append((t["id"], "      ↳ " + t["titulo"]))
+            if parent:
+                rows.append((t["id"], "      ↳ " + t["titulo"]))
             else:
-                filas.append((t["id"], "%s   [%s]" % (t["titulo"], t["proyecto"])))
+                rows.append((t["id"], "%s   [%s]" % (t["titulo"], t["proyecto"])))
         # Parents first, each followed by its subtasks
-        orden = []
-        for t in datos["tareas"]:
+        ordered = []
+        for t in data["tareas"]:
             if not t["padre"]:
-                for f in filas:
+                for f in rows:
                     if f[0] == t["id"]:
-                        orden.append(f)
-                for f in filas:
-                    hijo = por_id.get(f[0])
-                    if hijo and hijo["padre"] == t["id"]:
-                        orden.append(f)
-        self.raiz.after(0, lambda: self._mostrar_lista(orden, ""))
+                        ordered.append(f)
+                for f in rows:
+                    child = by_id.get(f[0])
+                    if child and child["padre"] == t["id"]:
+                        ordered.append(f)
+        self.root.after(0, lambda: self._show_list(ordered, ""))
 
-    def _mostrar_lista(self, filas, aviso):
-        self.tareas = filas
-        self.lista.delete(0, "end")
-        if aviso:
-            self.lista.insert("end", "  " + aviso)
-        for _, texto in filas:
-            self.lista.insert("end", texto)
-        if filas:
-            self.lista.selection_set(0)
+    def _show_list(self, rows, notice):
+        self.tasks = rows
+        self.listbox.delete(0, "end")
+        if notice:
+            self.listbox.insert("end", "  " + notice)
+        for _, text in rows:
+            self.listbox.insert("end", text)
+        if rows:
+            self.listbox.selection_set(0)
 
-    def empezar_estudio(self):
-        sel = self.lista.curselection()
-        if not sel or not self.tareas or sel[0] >= len(self.tareas):
-            self.lbl_estado.config(text="Elegí una tarea de la lista.", fg=ROJO)
+    def start_study(self):
+        sel = self.listbox.curselection()
+        if not sel or not self.tasks or sel[0] >= len(self.tasks):
+            self.lbl_state.config(text=tr("Elegí una tarea de la lista.", "Pick a task from the list."), fg=RED)
             return
-        tarea_id = self.tareas[sel[0]][0]
+        task_id = self.tasks[sel[0]][0]
         plan = self.plan.get()
-        otro = self.en_otro.get().strip()
-        if otro.isdigit() and 1 <= int(otro) <= 300:
-            plan = json.dumps({"tipo": "flow", "minutos": int(otro)})
+        other = self.en_other.get().strip()
+        if other.isdigit() and 1 <= int(other) <= 300:
+            plan = json.dumps({"tipo": "flow", "minutos": int(other)})
         # The waiting watcher picks this plan (no popup), then SP starts the task
-        os.makedirs(os.path.dirname(ESTADO), exist_ok=True)
-        with open(os.path.join(os.path.dirname(ESTADO), "plan_pedido.json"), "w") as f:
+        os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
+        with open(os.path.join(os.path.dirname(STATE_FILE), "plan_pedido.json"), "w") as f:
             json.dump({"ts": time.time(), "plan": json.loads(plan)}, f)
-        self.asegurar_espera()
-        self.plan_elegido = plan
-        self.lbl_estado.config(text="Arrancando el foco en Super Productivity...", fg=AZUL)
-        threading.Thread(target=self._arrancar_tarea, args=(tarea_id,), daemon=True).start()
+        self.ensure_waiting()
+        self.chosen_plan = plan
+        self.lbl_state.config(text=tr("Arrancando el foco en Super Productivity...",
+                                      "Starting the focus in Super Productivity..."), fg=BLUE)
+        threading.Thread(target=self._start_task, args=(task_id,), daemon=True).start()
 
-    def _arrancar_tarea(self, tarea_id):
+    def _start_task(self, task_id):
         # A parent task with subtasks: time goes to its "General" subtask (created if missing);
         # at the end the watcher splits it among the subtasks
-        objetivo = tarea_id
-        datos = getattr(self, "datos_sp", None)
-        if datos:
-            hijas = [t for t in datos["tareas"] if t["padre"] == tarea_id]
-            if hijas:
-                general = [t for t in hijas if t["titulo"] == "General"]
+        target = task_id
+        data = getattr(self, "sp_data", None)
+        if data:
+            children = [t for t in data["tareas"] if t["padre"] == task_id]
+            if children:
+                general = [t for t in children if t["titulo"] == "General"]
                 if general:
-                    objetivo = general[0]["id"]
+                    target = general[0]["id"]
                 else:
-                    r = sp_cmd.enviar([{"op": "addTask", "title": "General", "padre": tarea_id,
-                                        "notes": "Tiempo de estudio general. Al terminar, el vigilante lo reparte "
-                                                 "entre las subtareas."}], espera=20)
+                    r = sp_cmd.send([{"op": "addTask", "title": "General", "padre": task_id,
+                                      "notes": tr("Tiempo de estudio general. Al terminar, el vigilante lo reparte "
+                                                  "entre las subtareas.",
+                                                  "General study time. At the end, the watcher splits it "
+                                                  "among the subtasks.")}], wait_seconds=20)
                     if r and r[0].get("ok"):
-                        objetivo = r[0]["resultado"]
+                        target = r[0]["resultado"]
         # Start the task's time tracking in SP (SP does not let plugins drive its focus timer).
         # Release the current task first, so SP reports a fresh play even if it was already active.
-        r = sp_cmd.enviar([{"op": "startTask", "taskId": None},
-                           {"op": "startTask", "taskId": objetivo}], espera=20)
+        r = sp_cmd.send([{"op": "startTask", "taskId": None},
+                         {"op": "startTask", "taskId": target}], wait_seconds=20)
         if r is None or not r[-1].get("ok"):
-            self.raiz.after(0, lambda: self.lbl_estado.config(
-                text="Super Productivity no respondió: dale play a la tarea a mano.", fg=ROJO))
+            self.root.after(0, lambda: self.lbl_state.config(
+                text=tr("Super Productivity no respondió: dale play a la tarea a mano.",
+                        "Super Productivity did not answer: press play on the task by hand."), fg=RED))
             return
         # Then open SP's focus screen (shortcut F) with the running task, for its timer
         time.sleep(1)
-        ventanas = json.loads(subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True).stdout)
-        for v in ventanas:
+        windows = json.loads(subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True).stdout)
+        for v in windows:
             if v.get("class") == "superproductivity":
                 w = 'window = "address:%s"' % v["address"]
                 subprocess.run(["hyprctl", "dispatch", "hl.dsp.focus({ %s })" % w], capture_output=True)
                 subprocess.run(["hyprctl", "dispatch", 'hl.dsp.send_shortcut({ mods = "", key = "F", %s })' % w],
                                capture_output=True)
 
-    def mi_dia(self):
+    def my_day(self):
         """Visual dashboard (today + history) as a local HTML page in the browser."""
-        self.lbl_estado.config(text="Armando el panel de tu día...", fg=AZUL)
-        subprocess.Popen([PYTHON, "-m", "vigilante.panel", "--abrir"], cwd=RAIZ, stdout=subprocess.DEVNULL,
+        self.lbl_state.config(text=tr("Armando el panel de tu día...", "Building your day panel..."), fg=BLUE)
+        subprocess.Popen([PYTHON, "-m", "vigilante.panel", "--open"], cwd=ROOT, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
 
-    def sesion_fotos(self):
+    def photo_session(self):
         """Guided photo session (popups tell you when to use the phone). Not during a session."""
-        d = leer_estado()
+        d = read_state()
         if d is not None and d.get("materia"):
-            self.lbl_estado.config(text="Terminá la sesión antes de sacar fotos (la cámara está en uso).", fg=ROJO)
+            self.lbl_state.config(text=tr("Terminá la sesión antes de sacar fotos (la cámara está en uso).",
+                                          "Finish the session before taking photos (the camera is in use)."), fg=RED)
             return
-        subprocess.Popen([PYTHON, "-m", "vigilante.aprendizaje", "sesion"], cwd=RAIZ,
+        subprocess.Popen([PYTHON, "-m", "vigilante.learning", "session"], cwd=ROOT,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        self.lbl_estado.config(text="📸 Sesión de fotos: seguí los carteles (~1 min). Te aviso al terminar.", fg=AZUL)
+        self.lbl_state.config(text=tr("📸 Sesión de fotos: seguí los carteles (~1 min). Te aviso al terminar.",
+                                      "📸 Photo session: follow the signs (~1 min). I will tell you when it ends."),
+                              fg=BLUE)
 
-    def detener(self):
-        if not self.confirmar:
-            self.confirmar = True
-            self.btn_detener.config(text="¿Seguro? Queda registrado en el reporte", bg=ROJO, fg="black")
-            self.raiz.after(5000, self._cancelar_confirmacion)
+    def stop(self):
+        if not self.confirm:
+            self.confirm = True
+            self.btn_stop.config(text=tr("¿Seguro? Queda registrado en el reporte",
+                                         "Sure? It is recorded in the report"), bg=RED, fg="black")
+            self.root.after(5000, self._cancel_confirmation)
             return
-        threading.Thread(target=self.parar_vigilante, daemon=True).start()
-        self._cancelar_confirmacion()
+        threading.Thread(target=self.stop_watcher, daemon=True).start()
+        self._cancel_confirmation()
 
-    def _cancelar_confirmacion(self):
-        self.confirmar = False
-        self.btn_detener.config(text="Detener", bg=PANEL, fg=ROJO)
+    def _cancel_confirmation(self):
+        self.confirm = False
+        self.btn_stop.config(text=tr("Detener", "Stop"), bg=PANEL, fg=RED)
 
     # ------------------------------------------------------------------ status
-    def dibujar_confianza(self, c):
-        self.barra.update_idletasks()
-        ancho = max(10, self.barra.winfo_width())
-        color = VERDE
+    def draw_trust(self, c):
+        self.bar.update_idletasks()
+        width = max(10, self.bar.winfo_width())
+        color = GREEN
         if c < 0.67:
             color = "#ffae00"
         if c < 0.34:
-            color = ROJO
-        self.barra.delete("all")
-        self.barra.create_rectangle(0, 0, int(ancho * c), 26, fill=color, width=0)
-        self.lbl_confianza.config(text="%d%%" % round(c * 100), fg=color)
+            color = RED
+        self.bar.delete("all")
+        self.bar.create_rectangle(0, 0, int(width * c), 26, fill=color, width=0)
+        self.lbl_trust.config(text="%d%%" % round(c * 100), fg=color)
 
     # ------------------------------------------------------------------ plan tab
-    def armar_plan(self):
-        f = tk.Frame(self.cuerpo, bg=FONDO)
+    def build_plan(self):
+        f = tk.Frame(self.body, bg=BG)
         self.f_plan = f
-        self.lbl_plan_hoy = tk.Label(f, text="", bg=PANEL, fg=TEXTO, font=("Sans", -19), justify="left",
-                                     anchor="nw", wraplength=800, padx=14, pady=10)
-        self.lbl_plan_hoy.pack(fill="x")
+        self.lbl_plan_today = tk.Label(f, text="", bg=PANEL, fg=TEXT, font=("Sans", -19), justify="left",
+                                       anchor="nw", wraplength=800, padx=14, pady=10)
+        self.lbl_plan_today.pack(fill="x")
 
-        tk.Label(f, text="Objetivo de estudio verificado por día (minutos)", bg=FONDO, fg=TEXTO,
+        tk.Label(f, text=tr("Objetivo de estudio verificado por día (minutos)",
+                            "Verified study target per day (minutes)"), bg=BG, fg=TEXT,
                  font=("Sans", -20, "bold")).pack(anchor="w", pady=(12, 4))
-        fila = tk.Frame(f, bg=FONDO)
-        fila.pack(anchor="w")
+        row = tk.Frame(f, bg=BG)
+        row.pack(anchor="w")
         self.spins = {}
-        nombres = [("lunes", "Lun"), ("martes", "Mar"), ("miercoles", "Mié"), ("jueves", "Jue"),
-                   ("viernes", "Vie"), ("sabado", "Sáb"), ("domingo", "Dom")]
-        for clave, corto in nombres:
-            col = tk.Frame(fila, bg=FONDO)
+        names = [("lunes", tr("Lun", "Mon")), ("martes", tr("Mar", "Tue")), ("miercoles", tr("Mié", "Wed")),
+                 ("jueves", tr("Jue", "Thu")), ("viernes", tr("Vie", "Fri")), ("sabado", tr("Sáb", "Sat")),
+                 ("domingo", tr("Dom", "Sun"))]
+        for key, short in names:
+            col = tk.Frame(row, bg=BG)
             col.pack(side="left", padx=4)
-            tk.Label(col, text=corto, bg=FONDO, fg=GRIS, font=("Sans", -17)).pack()
-            sp = tk.Spinbox(col, from_=0, to=480, increment=15, width=4, font=("Sans", -20), bg=PANEL, fg=TEXTO,
-                            buttonbackground=PANEL, insertbackground=TEXTO, justify="center")
+            tk.Label(col, text=short, bg=BG, fg=GRAY, font=("Sans", -17)).pack()
+            sp = tk.Spinbox(col, from_=0, to=480, increment=15, width=4, font=("Sans", -20), bg=PANEL, fg=TEXT,
+                            buttonbackground=PANEL, insertbackground=TEXT, justify="center")
             sp.pack()
-            self.spins[clave] = sp
-        tk.Button(fila, text="Guardar", font=("Sans", -18, "bold"), bg=AZUL, fg="black",
-                  command=self.guardar_objetivos).pack(side="left", padx=(14, 0), ipady=4)
-        self.lbl_plan_aviso = tk.Label(f, text="Se puede subir, no bajar (lo pediste así). Los cambios quedan "
-                                              "registrados y Claude los evalúa cada 3 días.",
-                                       bg=FONDO, fg=GRIS, font=("Sans", -16), wraplength=820, justify="left")
-        self.lbl_plan_aviso.pack(anchor="w", pady=(4, 8))
+            self.spins[key] = sp
+        tk.Button(row, text=tr("Guardar", "Save"), font=("Sans", -18, "bold"), bg=BLUE, fg="black",
+                  command=self.save_targets).pack(side="left", padx=(14, 0), ipady=4)
+        self.lbl_plan_notice = tk.Label(f, text=tr("Se puede subir, no bajar (lo pediste así). Los cambios quedan "
+                                                   "registrados y Claude los evalúa cada 3 días.",
+                                                   "It can go up, not down (you asked for it that way). Changes are "
+                                                   "recorded and Claude evaluates them every 3 days."),
+                                        bg=BG, fg=GRAY, font=("Sans", -16), wraplength=820, justify="left")
+        self.lbl_plan_notice.pack(anchor="w", pady=(4, 8))
 
-        self.txt_plan = tk.Text(f, font=("Monospace", -15), bg=PANEL, fg=TEXTO, height=14, wrap="word",
+        self.txt_plan = tk.Text(f, font=("Monospace", -15), bg=PANEL, fg=TEXT, height=14, wrap="word",
                                 highlightthickness=0)
         self.txt_plan.pack(fill="both", expand=True)
 
-    def _config_plan(self):
+    def _plan_config(self):
         """Effective daily targets: config.toml + config.local.toml + targets raised in the app."""
-        objetivos = dict(self.cfg.get("plan_diario", {}).get("objetivo_min", {}))
-        local = os.path.join(RAIZ, "config.local.toml")
+        targets = dict(self.cfg.get("plan_diario", {}).get("objetivo_min", {}))
+        local = os.path.join(ROOT, "config.local.toml")
         if os.path.exists(local):
             with open(local, "rb") as fh:
-                objetivos.update(tomllib.load(fh).get("plan_diario", {}).get("objetivo_min", {}))
-        app = leer_json(os.path.expanduser("~/.local/share/vigilante/plan_config.json")) or {}
+                targets.update(tomllib.load(fh).get("plan_diario", {}).get("objetivo_min", {}))
+        app = read_json(os.path.expanduser("~/.local/share/vigilante/plan_config.json")) or {}
         for k, v in app.get("objetivo_min", {}).items():
-            objetivos[k] = max(objetivos.get(k, 0), int(v))
-        return objetivos
+            targets[k] = max(targets.get(k, 0), int(v))
+        return targets
 
-    def guardar_objetivos(self):
-        actuales = self._config_plan()
-        nuevos = {}
-        for clave, sp in self.spins.items():
-            texto = sp.get().strip()
-            if not texto.isdigit():
-                self.lbl_plan_aviso.config(text="Poné números enteros de minutos.", fg=ROJO)
+    def save_targets(self):
+        current = self._plan_config()
+        new = {}
+        for key, sp in self.spins.items():
+            text = sp.get().strip()
+            if not text.isdigit():
+                self.lbl_plan_notice.config(text=tr("Poné números enteros de minutos.",
+                                                    "Type whole numbers of minutes."), fg=RED)
                 return
-            valor = int(texto)
-            if valor < actuales.get(clave, 0):
-                self.lbl_plan_aviso.config(text="No se puede bajar %s de %d min (lo pediste así). Si fue una "
-                                                "excepción real, Claude lo tiene en cuenta en su evaluación."
-                                                % (clave, actuales.get(clave, 0)), fg=ROJO)
+            value = int(text)
+            if value < current.get(key, 0):
+                self.lbl_plan_notice.config(text=tr("No se puede bajar %s de %d min (lo pediste así). Si fue una "
+                                                    "excepción real, Claude lo tiene en cuenta en su evaluación.",
+                                                    "%s cannot go below %d min (you asked for it that way). If it "
+                                                    "was a real exception, Claude takes it into account in its "
+                                                    "evaluation.") % (key, current.get(key, 0)), fg=RED)
                 return
-            nuevos[clave] = valor
-        ruta = os.path.expanduser("~/.local/share/vigilante/plan_config.json")
-        os.makedirs(os.path.dirname(ruta), exist_ok=True)
-        with open(ruta, "w") as fh:
-            json.dump({"objetivo_min": nuevos, "ts": int(time.time())}, fh)
-        self.lbl_plan_aviso.config(text="Guardado. Rige desde ahora (el plan se recalcula en ~1 min).", fg=VERDE)
-        self.refrescar_plan()
+            new[key] = value
+        path = os.path.expanduser("~/.local/share/vigilante/plan_config.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            json.dump({"objetivo_min": new, "ts": int(time.time())}, fh)
+        self.lbl_plan_notice.config(text=tr("Guardado. Rige desde ahora (el plan se recalcula en ~1 min).",
+                                            "Saved. It applies from now on (the plan is recalculated in ~1 min)."),
+                                    fg=GREEN)
+        self.refresh_plan()
 
-    def refrescar_plan(self):
-        objetivos = self._config_plan()
-        for clave, sp in self.spins.items():
+    def refresh_plan(self):
+        targets = self._plan_config()
+        for key, sp in self.spins.items():
             sp.delete(0, "end")
-            sp.insert(0, str(objetivos.get(clave, 0)))
+            sp.insert(0, str(targets.get(key, 0)))
         pcfg = self.cfg.get("plan_diario", {})
-        desde = pcfg.get("desde", "2000-01-01")
-        hoy = time.strftime("%Y-%m-%d")
-        h = leer_json(os.path.expanduser("~/.local/state/vigilante/plan_hoy.json")) or {}
-        lineas = []
-        if hoy < desde:
-            lineas.append("📅 El plan empieza a exigir el %s. Hoy es libre (no suma ni genera deuda)." % desde)
-        elif h.get("fecha") == hoy and h.get("objetivo", 0) > 0:
-            estado = "cumplido ✅" if h["hecho"] >= h["objetivo"] else (
-                "al día 🟡" if h["hecho"] >= h.get("esperado", 0) else "atrasado 🔴")
-            lineas.append("Hoy: %d / %d min de estudio verificado — %s" % (h["hecho"], h["objetivo"], estado))
-            lineas.append("A esta hora deberías llevar ~%d · deuda incluida %d · límite %s · racha %d" % (
+        since = pcfg.get("desde", "2000-01-01")
+        today = time.strftime("%Y-%m-%d")
+        h = read_json(os.path.expanduser("~/.local/state/vigilante/plan_hoy.json")) or {}
+        lines = []
+        if today < since:
+            lines.append(tr("📅 El plan empieza a exigir el %s. Hoy es libre (no suma ni genera deuda).",
+                            "📅 The plan starts being demanding on %s. Today is free (it neither adds nor "
+                            "generates debt).") % since)
+        elif h.get("fecha") == today and h.get("objetivo", 0) > 0:
+            status = tr("cumplido ✅", "done ✅") if h["hecho"] >= h["objetivo"] else (
+                tr("al día 🟡", "on track 🟡") if h["hecho"] >= h.get("esperado", 0) else tr("atrasado 🔴", "behind 🔴"))
+            lines.append(tr("Hoy: %d / %d min de estudio verificado — %s",
+                            "Today: %d / %d min of verified study — %s") % (h["hecho"], h["objetivo"], status))
+            lines.append(tr("A esta hora deberías llevar ~%d · deuda incluida %d · límite %s · racha %d",
+                            "By now you should have ~%d · debt included %d · limit %s · streak %d") % (
                 h.get("esperado", 0), h.get("deuda", 0), h.get("limite", ""), h.get("racha", 0)))
         else:
-            lineas.append("Hoy: libre (sin objetivo para este día).")
-        lineas.append("Horario del plan: %s a %s. Solo cuenta lo que el vigilante te vio estudiar." % (
+            lines.append(tr("Hoy: libre (sin objetivo para este día).", "Today: free (no target for this day)."))
+        lines.append(tr("Horario del plan: %s a %s. Solo cuenta lo que el vigilante te vio estudiar.",
+                        "Plan hours: %s to %s. Only what the watcher saw you study counts.") % (
             pcfg.get("hora_inicio", "10:00"), pcfg.get("hora_limite", "22:00")))
-        self.lbl_plan_hoy.config(text="\n".join(lineas))
+        self.lbl_plan_today.config(text="\n".join(lines))
 
+        # Persisted result / honesty values, shown translated
+        result_names = {"cumplido": tr("cumplido", "done"), "parcial": tr("parcial", "partial"),
+                        "no cumplido": tr("no cumplido", "not done"), "libre": tr("libre", "free")}
+        honesty_names = {"bien": tr("bien", "good"), "dudosa": tr("dudosa", "doubtful"),
+                         "trampa": tr("trampa", "cheating")}
         t = []
-        t.append("TAREAS DE ESTUDIO DE HOY (Super Productivity)")
-        tareas = h.get("tareas") or []
-        if tareas:
-            for x in tareas:
-                marca = "✔" if x["estimado"] and x["hecho"] >= x["estimado"] else "·"
-                t.append("  %s %-46s %3d / %3d min" % (marca, x["titulo"][:46], x["hecho"], x["estimado"]))
+        t.append(tr("TAREAS DE ESTUDIO DE HOY (Super Productivity)", "TODAY'S STUDY TASKS (Super Productivity)"))
+        tasks = h.get("tareas") or []
+        if tasks:
+            for x in tasks:
+                mark = "✔" if x["estimado"] and x["hecho"] >= x["estimado"] else "·"
+                t.append("  %s %-46s %3d / %3d min" % (mark, x["titulo"][:46], x["hecho"], x["estimado"]))
         else:
-            t.append("  (ninguna) — en SP poné la tarea en Today con etiqueta 'estudio' y una estimación.")
-            t.append("  Las tareas repetitivas también sirven: ponele la etiqueta y la estimación en su repetición.")
-        hist = leer_json(os.path.expanduser("~/.local/share/vigilante/plan_diario.json")) or {}
-        dias = sorted((hist.get("dias") or {}).items())[-7:]
+            t.append(tr("  (ninguna) — en SP poné la tarea en Today con etiqueta 'estudio' y una estimación.",
+                        "  (none) — in SP put the task in Today with the tag 'estudio' and an estimate."))
+            t.append(tr("  Las tareas repetitivas también sirven: ponele la etiqueta y la estimación en su repetición.",
+                        "  Repeating tasks work too: set the tag and the estimate in its repetition."))
+        hist = read_json(os.path.expanduser("~/.local/share/vigilante/plan_diario.json")) or {}
+        days = sorted((hist.get("dias") or {}).items())[-7:]
         t.append("")
-        t.append("ÚLTIMOS DÍAS")
-        if dias:
-            for fecha, d in dias:
-                t.append("  %s  %3d / %3d min  %-12s deuda→%d  racha %d" % (
-                    fecha, d["hecho"], d["objetivo"], d["resultado"], d["deuda_salida"], d["racha"]))
+        t.append(tr("ÚLTIMOS DÍAS", "LAST DAYS"))
+        if days:
+            for date, d in days:
+                t.append(tr("  %s  %3d / %3d min  %-12s deuda→%d  racha %d",
+                            "  %s  %3d / %3d min  %-12s debt→%d  streak %d") % (
+                    date, d["hecho"], d["objetivo"], result_names.get(d["resultado"], d["resultado"]),
+                    d["deuda_salida"], d["racha"]))
         else:
-            t.append("  (todavía no hay días cerrados)")
-        t.append("  Deuda actual para el próximo día: %d min" % hist.get("deuda_min", 0))
-        ev = leer_json(os.path.expanduser("~/.local/share/vigilante/evaluaciones/ultima.json"))
+            t.append(tr("  (todavía no hay días cerrados)", "  (no closed days yet)"))
+        t.append(tr("  Deuda actual para el próximo día: %d min", "  Current debt for the next day: %d min") %
+                 hist.get("deuda_min", 0))
+        ev = read_json(os.path.expanduser("~/.local/share/vigilante/evaluaciones/ultima.json"))
         t.append("")
-        t.append("EVALUACIÓN DE CLAUDE (cada 3 días)")
+        t.append(tr("EVALUACIÓN DE CLAUDE (cada 3 días)", "CLAUDE'S EVALUATION (every 3 days)"))
         if ev:
-            t.append("  %s: %s/10 · honestidad %s · piso %d min por día hábil" % (
-                ev["fecha"], ev["nota"], ev["honestidad"], ev["piso_min_diario"]))
+            t.append(tr("  %s: %s/10 · honestidad %s · piso %d min por día hábil",
+                        "  %s: %s/10 · honesty %s · floor %d min per working day") % (
+                ev["fecha"], ev["nota"], honesty_names.get(ev["honestidad"], ev["honestidad"]),
+                ev["piso_min_diario"]))
             t.append("  " + ev.get("mensaje", "")[:300])
         else:
-            t.append("  Todavía no hubo. La primera llega cuando haya 3 días de plan cerrados.")
+            t.append(tr("  Todavía no hubo. La primera llega cuando haya 3 días de plan cerrados.",
+                        "  None yet. The first one comes when there are 3 closed plan days."))
         self.txt_plan.config(state="normal")
         self.txt_plan.delete("1.0", "end")
         self.txt_plan.insert("1.0", "\n".join(t))
         self.txt_plan.config(state="disabled")
 
-    def mostrar_plan(self):
+    def show_plan(self):
         try:
             with open(os.path.expanduser("~/.local/state/vigilante/plan_hoy.json")) as f:
                 p = json.load(f)
         except (OSError, json.JSONDecodeError):
             self.lbl_plan.config(text="")
             return
-        desde = self.cfg.get("plan_diario", {}).get("desde", "2000-01-01")
-        if time.strftime("%Y-%m-%d") < desde:
-            d = desde.split("-")
-            self.lbl_plan.config(text="Plan diario: empieza el %s/%s (ver pestaña 📅 Plan)" % (d[2], d[1]), fg=GRIS)
+        since = self.cfg.get("plan_diario", {}).get("desde", "2000-01-01")
+        if time.strftime("%Y-%m-%d") < since:
+            d = since.split("-")
+            self.lbl_plan.config(text=tr("Plan diario: empieza el %s/%s (ver pestaña 📅 Plan)",
+                                         "Daily plan: starts on %s/%s (see the 📅 Plan tab)") % (d[2], d[1]), fg=GRAY)
             return
         if p.get("fecha") != time.strftime("%Y-%m-%d") or p.get("objetivo", 0) <= 0:
-            self.lbl_plan.config(text="Plan de hoy: libre (sin objetivo para este día)", fg=GRIS)
+            self.lbl_plan.config(text=tr("Plan de hoy: libre (sin objetivo para este día)",
+                                         "Today's plan: free (no target for this day)"), fg=GRAY)
             return
-        texto = "Plan de hoy: %d / %d min" % (p["hecho"], p["objetivo"])
+        text = tr("Plan de hoy: %d / %d min", "Today's plan: %d / %d min") % (p["hecho"], p["objetivo"])
         if p.get("deuda"):
-            texto = texto + " · deuda %d" % p["deuda"]
+            text = text + tr(" · deuda %d", " · debt %d") % p["deuda"]
         if p.get("racha"):
-            texto = texto + " · racha %d 🔥" % p["racha"]
-        color = VERDE
+            text = text + tr(" · racha %d 🔥", " · streak %d 🔥") % p["racha"]
+        color = GREEN
         if p["hecho"] < p["objetivo"]:
-            color = ROJO if p["hecho"] < p.get("esperado", 0) else "#ffae00"
-        self.lbl_plan.config(text=texto, fg=color)
+            color = RED if p["hecho"] < p.get("esperado", 0) else "#ffae00"
+        self.lbl_plan.config(text=text, fg=color)
 
-    def actualizar(self):
-        self.mostrar_plan()
+    def update(self):
+        self.show_plan()
         if self.f_plan.winfo_ismapped() and int(time.time()) % 30 == 0:
-            self.refrescar_plan()
-        d = leer_estado()
-        en_sesion = d is not None and bool(d.get("materia"))
-        if en_sesion:
-            if not self.f_corriendo.winfo_ismapped() and not self.f_plan.winfo_ismapped():
-                self.mostrar("corriendo")
-            estado = d.get("estado", "")
-            iconos = {"vigilando": "🔴 Vigilando", "pausa": "⏸ Pausa", "descanso": "☕ Descanso"}
-            self.lbl_estado.config(text=iconos.get(estado, estado), fg=ROJO if estado == "vigilando" else AZUL)
-            lineas = []
-            modo = "Clase virtual" if d.get("modo") == "horario" else "Estudio (Super Productivity)"
-            lineas.append("%s: %s   (desde %s)" % (modo, d["materia"], d.get("inicio", "")))
+            self.refresh_plan()
+        d = read_state()
+        in_session = d is not None and bool(d.get("materia"))
+        if in_session:
+            if not self.f_running.winfo_ismapped() and not self.f_plan.winfo_ismapped():
+                self.show("corriendo")
+            state = d.get("estado", "")
+            icons = {"vigilando": tr("🔴 Vigilando", "🔴 Watching"), "pausa": tr("⏸ Pausa", "⏸ Paused"),
+                     "descanso": tr("☕ Descanso", "☕ Break")}
+            self.lbl_state.config(text=icons.get(state, state), fg=RED if state == "vigilando" else BLUE)
+            lines = []
+            mode = tr("Clase virtual", "Virtual lesson") if d.get("modo") == "horario" else tr(
+                "Estudio (Super Productivity)", "Study (Super Productivity)")
+            lines.append(tr("%s: %s   (desde %s)", "%s: %s   (since %s)") % (mode, d["materia"], d.get("inicio", "")))
             if d.get("plan"):
-                lineas.append(d["plan"])
+                lines.append(d["plan"])
             if d.get("ultimo"):
-                lineas.append("Última revisión: " + d["ultimo"])
+                lines.append(tr("Última revisión: ", "Last review: ") + d["ultimo"])
             # The next review time is NOT shown: it would tell you when to hide the phone
-            lineas.append("Reincidencias: %d" % d.get("reincidencias", 0))
+            lines.append(tr("Reincidencias: %d", "Repeat offenses: %d") % d.get("reincidencias", 0))
             local = d.get("local") or {}
             if local:
                 if "p_celular" in local:
-                    lineas.append("Detector local: %d persona(s) · celular en uso %d%% (filtro aprendido) · %d ms" % (
+                    lines.append(tr("Detector local: %d persona(s) · celular en uso %d%% (filtro aprendido) · %d ms",
+                                    "Local detector: %d person(s) · phone in use %d%% (learned filter) · %d ms") % (
                         local.get("personas", 0), round(local["p_celular"] * 100), local.get("ms", 0)))
                 else:
-                    lineas.append("Detector local: %d persona(s) · celular %.2f · %d ms" % (
+                    lines.append(tr("Detector local: %d persona(s) · celular %.2f · %d ms",
+                                    "Local detector: %d person(s) · phone %.2f · %d ms") % (
                         local.get("personas", 0), local.get("celular", 0.0), local.get("ms", 0)))
-            self.dibujar_confianza(d.get("confianza", 1.0))
-            self.lbl_detalle.config(text="\n\n".join(lineas))
+            self.draw_trust(d.get("confianza", 1.0))
+            self.lbl_detail.config(text="\n\n".join(lines))
         else:
-            if self.f_corriendo.winfo_ismapped():
-                self.mostrar("estudio")
-                self.lbl_estado.config(text="Sesión terminada. El reporte quedó en sesiones/.", fg=VERDE)
-                self.pausar_espera = False
+            if self.f_running.winfo_ismapped():
+                self.show("estudio")
+                self.lbl_state.config(text=tr("Sesión terminada. El reporte quedó en sesiones/.",
+                                              "Session finished. The report is in sesiones/."), fg=GREEN)
+                self.pause_waiting = False
             elif d is not None and d.get("estado") == "esperando":
-                if self.lbl_estado.cget("fg") != ROJO:
-                    self.lbl_estado.config(text="⏳ Esperando: arrancá una tarea de estudio (acá o en Super "
-                                                "Productivity)", fg=GRIS)
-            elif time.time() - self.inicio_proceso > 6:
-                self.lbl_estado.config(text="Vigilante apagado", fg=GRIS)
-            # Keep a watcher waiting while the app is open (not during a class start)
-            if not self.pausar_espera and time.time() - self.inicio_proceso > 6:
-                self.asegurar_espera()
-        self.raiz.after(1000, self.actualizar)
+                if self.lbl_state.cget("fg") != RED:
+                    self.lbl_state.config(text=tr("⏳ Esperando: arrancá una tarea de estudio (acá o en Super "
+                                                  "Productivity)",
+                                                  "⏳ Waiting: start a study task (here or in Super "
+                                                  "Productivity)"), fg=GRAY)
+            elif time.time() - self.process_start > 6:
+                self.lbl_state.config(text=tr("Vigilante apagado", "Vigilante is off"), fg=GRAY)
+            # Keep a watcher waiting while the app is open (not during a lesson start)
+            if not self.pause_waiting and time.time() - self.process_start > 6:
+                self.ensure_waiting()
+        self.root.after(1000, self.update)
 
 
 if __name__ == "__main__":

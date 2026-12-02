@@ -15,100 +15,102 @@ import time
 import cv2
 import numpy as np
 
-COCO_PERSONA = 0
-COCO_CELULAR = 67
-TAM = 640
+from .i18n import tr
+
+COCO_PERSON = 0
+COCO_PHONE = 67
+SIZE = 640
 STRIDES = [8, 16, 32]
 
 
 class Detector:
-    def __init__(self, ruta_modelo, umbral=0.35):
-        self.red = cv2.dnn.readNet(ruta_modelo)
-        self.umbral = umbral
+    def __init__(self, model_path, threshold=0.35):
+        self.net = cv2.dnn.readNet(model_path)
+        self.threshold = threshold
         # Grid and stride for each of the 8400 outputs (same order as the model)
-        grillas = []
-        pasos = []
+        grids = []
+        steps = []
         for s in STRIDES:
-            n = TAM // s
+            n = SIZE // s
             xv, yv = np.meshgrid(np.arange(n), np.arange(n))
-            grillas.append(np.stack((xv, yv), 2).reshape(-1, 2))
-            pasos.append(np.full((n * n, 1), s))
-        self.grilla = np.concatenate(grillas, 0).astype(np.float32)
-        self.paso = np.concatenate(pasos, 0).astype(np.float32)
+            grids.append(np.stack((xv, yv), 2).reshape(-1, 2))
+            steps.append(np.full((n * n, 1), s))
+        self.grid = np.concatenate(grids, 0).astype(np.float32)
+        self.step = np.concatenate(steps, 0).astype(np.float32)
 
-    def _preparar(self, frame):
+    def _prepare(self, frame):
         """Letterbox to 640x640 (pad 114), keep the scale to map boxes back."""
-        alto, ancho = frame.shape[:2]
-        escala = min(TAM / alto, TAM / ancho)
-        nuevo = cv2.resize(frame, (int(ancho * escala), int(alto * escala)), interpolation=cv2.INTER_LINEAR)
-        lienzo = np.full((TAM, TAM, 3), 114, dtype=np.uint8)
-        lienzo[:nuevo.shape[0], :nuevo.shape[1]] = nuevo
-        blob = lienzo.transpose(2, 0, 1)[np.newaxis].astype(np.float32)
-        return blob, escala
+        height, width = frame.shape[:2]
+        scale = min(SIZE / height, SIZE / width)
+        resized = cv2.resize(frame, (int(width * scale), int(height * scale)), interpolation=cv2.INTER_LINEAR)
+        canvas = np.full((SIZE, SIZE, 3), 114, dtype=np.uint8)
+        canvas[:resized.shape[0], :resized.shape[1]] = resized
+        blob = canvas.transpose(2, 0, 1)[np.newaxis].astype(np.float32)
+        return blob, scale
 
-    def detectar(self, frame):
-        """Returns list of (clase_coco, score, (x, y, w, h)) after NMS."""
-        blob, escala = self._preparar(frame)
-        self.red.setInput(blob)
-        salida = self.red.forward()[0]
+    def detect(self, frame):
+        """Returns list of (coco_class, score, (x, y, w, h)) after NMS."""
+        blob, scale = self._prepare(frame)
+        self.net.setInput(blob)
+        output = self.net.forward()[0]
         # Decode: centers and sizes on the grid
-        xy = (salida[:, :2] + self.grilla) * self.paso
-        wh = np.exp(salida[:, 2:4]) * self.paso
-        puntajes = salida[:, 4:5] * salida[:, 5:]
-        clases = np.argmax(puntajes, axis=1)
-        mejor = puntajes[np.arange(len(clases)), clases]
-        cuales = mejor > self.umbral
-        if not np.any(cuales):
+        xy = (output[:, :2] + self.grid) * self.step
+        wh = np.exp(output[:, 2:4]) * self.step
+        scores = output[:, 4:5] * output[:, 5:]
+        classes = np.argmax(scores, axis=1)
+        best = scores[np.arange(len(classes)), classes]
+        keep = best > self.threshold
+        if not np.any(keep):
             return []
-        xy = xy[cuales]
-        wh = wh[cuales]
-        clases = clases[cuales]
-        mejor = mejor[cuales]
-        cajas = np.concatenate([xy - wh / 2, wh], 1) / escala
-        indices = cv2.dnn.NMSBoxesBatched(cajas.tolist(), mejor.tolist(), clases.tolist(), self.umbral, 0.45)
-        resultado = []
+        xy = xy[keep]
+        wh = wh[keep]
+        classes = classes[keep]
+        best = best[keep]
+        boxes = np.concatenate([xy - wh / 2, wh], 1) / scale
+        indices = cv2.dnn.NMSBoxesBatched(boxes.tolist(), best.tolist(), classes.tolist(), self.threshold, 0.45)
+        result = []
         for i in np.array(indices).flatten():
-            resultado.append((int(clases[i]), float(mejor[i]), tuple(int(v) for v in cajas[i])))
-        return resultado
+            result.append((int(classes[i]), float(best[i]), tuple(int(v) for v in boxes[i])))
+        return result
 
-    def resumen(self, frame):
-        """{'personas': n, 'celular': best phone score, 'f': features for the learned filter, 'ms': time}.
+    def summarize(self, frame):
+        """{'personas': n, 'celular': best phone score, 'f': features for the learned filter, 'ms': time} (persisted keys).
         Persons count only above 0.5 (weak boxes are noise); phones are kept from 0.15 for the filter."""
-        from .aprendizaje import caracteristicas
+        from .learning import features_from_detections
         t0 = time.time()
-        dets = self.detectar(frame)
-        personas = 0
-        celular = 0.0
-        for clase, score, _ in dets:
-            if clase == COCO_PERSONA and score >= 0.5:
-                personas = personas + 1
-            if clase == COCO_CELULAR and score > celular:
-                celular = score
-        return {"personas": personas, "celular": round(celular, 2), "f": caracteristicas(dets),
+        dets = self.detect(frame)
+        people = 0
+        phone = 0.0
+        for coco_class, score, _ in dets:
+            if coco_class == COCO_PERSON and score >= 0.5:
+                people = people + 1
+            if coco_class == COCO_PHONE and score > phone:
+                phone = score
+        return {"personas": people, "celular": round(phone, 2), "f": features_from_detections(dets),
                 "ms": int((time.time() - t0) * 1000)}
 
 
-def ruta_modelo_por_defecto():
-    raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(raiz, "models", "yolox_s.onnx")
+def default_model_path():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(root, "models", "yolox_s.onnx")
 
 
 if __name__ == "__main__":
     import sys
-    from .camara import Camara
+    from .camera import Camera
 
     n = 10
     if len(sys.argv) > 1:
         n = int(sys.argv[1])
-    det = Detector(ruta_modelo_por_defecto())
-    cam = Camara({})
+    det = Detector(default_model_path())
+    cam = Camera({})
     i = 0
     while True:
-        frame, error = cam.capturar()
+        frame, error = cam.capture()
         if frame is None:
-            print("cámara:", error)
+            print(tr("cámara:", "camera:"), error)
         else:
-            print(det.resumen(frame), flush=True)
+            print(det.summarize(frame), flush=True)
         i = i + 1
         if i >= n:
             break

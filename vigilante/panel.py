@@ -1,38 +1,40 @@
-"""Panel "Mi día": a visual dashboard (local HTML with inline SVG charts) of today and the history.
+"""Panel "Mi día" (My day): a visual dashboard (local HTML with inline SVG charts) of today and the history.
 
-It reads only local files (bitácora, daily plan, sessions, Claude's evaluations) and writes
+It reads only local files (activity log, daily plan, sessions, Claude's evaluations) and writes
 ~/.local/share/vigilante/panel.html, which opens in the browser. Nothing leaves the PC.
 
     uv run python -m vigilante.panel            # generate
-    uv run python -m vigilante.panel --abrir    # generate and open
+    uv run python -m vigilante.panel --open     # generate and open (the old --abrir also works)
 """
 
 import datetime
 import glob
+import html
 import json
 import os
 import subprocess
 import sys
 
 from . import config as cfgmod
+from .i18n import tr
 
 BASE = os.path.expanduser("~/.local/share/vigilante")
-RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SALIDA = os.path.join(BASE, "panel.html")
-DIAS_HISTORIAL = 14
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUTPUT_FILE = os.path.join(BASE, "panel.html")
+HISTORY_DAYS = 14
 
 
-def _json(ruta):
+def _load_json(path):
     try:
-        with open(ruta) as f:
+        with open(path) as f:
             return json.load(f)
     except (OSError, json.JSONDecodeError):
         return None
 
 
-INACTIVO_S = 120   # no keyboard/mouse for 2+ min = PC idle (unless a fullscreen video)
-NAVEGADORES = ("google-chrome", "chromium", "firefox", "brave", "vivaldi")
-SITIOS = [("youtube music", "YouTube Music"), ("youtube", "YouTube"), ("whatsapp", "WhatsApp"),
+IDLE_SECONDS = 120   # no keyboard/mouse for 2+ min = PC idle (unless a fullscreen video)
+BROWSERS = ("google-chrome", "chromium", "firefox", "brave", "vivaldi")
+SITES = [("youtube music", "YouTube Music"), ("youtube", "YouTube"), ("whatsapp", "WhatsApp"),
           ("instagram", "Instagram"), ("meet", "Google Meet"), ("gmail", "Gmail"), ("google docs", "Google Docs"),
           ("google drive", "Google Drive"), ("wikipedia", "Wikipedia"), ("chatgpt", "ChatGPT"),
           ("claude", "Claude"), ("github", "GitHub"), ("stack overflow", "Stack Overflow"), ("reddit", "Reddit"),
@@ -44,169 +46,272 @@ APPS = {"foot": "Terminal (foot)", "kitty": "Terminal (kitty)", "com.microsoft.v
         "vigilante-app": "Vigilante"}
 
 
-def etiqueta(m):
+def _translate_name(name):
+    """Display names that are Spanish words (the rest are product names)."""
+    names = {"Pestaña nueva": tr("Pestaña nueva", "New tab"), "Aula virtual": tr("Aula virtual", "Virtual classroom"),
+             "Archivos": tr("Archivos", "Files")}
+    return names.get(name, name)
+
+
+def label(m):
     """What was on screen: the app, or the site for a browser window."""
-    clase = (m.get("c") or "").lower()
-    titulo = m.get("w") or ""
-    if clase in NAVEGADORES or "chrome" in clase or "firefox" in clase:
-        t = titulo
-        for sufijo in (" - Google Chrome", " — Mozilla Firefox", " - Mozilla Firefox", " - Chromium"):
-            if t.endswith(sufijo):
-                t = t[:-len(sufijo)]
-        bajo = t.lower()
-        if bajo.startswith("vigilante"):
-            return "Vigilante (panel Mi día)"
-        for clave, nombre in SITIOS:
-            if clave in bajo:
-                return nombre
-        partes = [x.strip() for x in t.split(" - ") if x.strip()]
-        return (partes[-1] if partes else "Navegador")[:40]
-    if not clase:
-        return "Escritorio"
-    if clase.startswith("vigilante"):
-        return "Vigilante (app, popups, evaluación)"
-    if clase in APPS:
-        return APPS[clase]
+    window_class = (m.get("c") or "").lower()
+    title = m.get("w") or ""
+    if window_class in BROWSERS or "chrome" in window_class or "firefox" in window_class:
+        t = title
+        for suffix in (" - Google Chrome", " — Mozilla Firefox", " - Mozilla Firefox", " - Chromium"):
+            if t.endswith(suffix):
+                t = t[:-len(suffix)]
+        lowered = t.lower()
+        if lowered.startswith("vigilante"):
+            return tr("Vigilante (panel Mi día)", "Vigilante (My day panel)")
+        for key, name in SITES:
+            if key in lowered:
+                return _translate_name(name)
+        parts = [x.strip() for x in t.split(" - ") if x.strip()]
+        return (parts[-1] if parts else tr("Navegador", "Browser"))[:40]
+    if not window_class:
+        return tr("Escritorio", "Desktop")
+    if window_class.startswith("vigilante"):
+        return tr("Vigilante (app, popups, evaluación)", "Vigilante (app, popups, quiz)")
+    if window_class in APPS:
+        return _translate_name(APPS[window_class])
     # Reverse-domain classes (md.obsidian.Obsidian, io.missioncenter.MissionCenter): keep the last part
-    nombre = m.get("c").split(".")[-1]
-    return nombre[:1].upper() + nombre[1:]
+    name = m.get("c").split(".")[-1]
+    return name[:1].upper() + name[1:]
 
 
-def tiempo_pantalla(fecha):
+def screen_time(day_date):
     """From the raw samples of a day: minutes per app/site while in use, and idle minutes."""
-    ruta = os.path.join(BASE, "bitacora", "crudo", fecha + ".jsonl")
-    if not os.path.exists(ruta):
+    path = os.path.join(BASE, "bitacora", "crudo", day_date + ".jsonl")
+    if not os.path.exists(path):
         return None
-    paso = 5
-    por = {}
-    activo = 0
-    inactivo = 0
-    with open(ruta) as f:
-        for linea in f:
+    step = 5
+    per_label = {}
+    active = 0
+    idle = 0
+    with open(path) as f:
+        for line in f:
             try:
-                m = json.loads(linea)
+                m = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            viendo = m.get("fs") and any(x in (m.get("w") or "").lower() for x in ("youtube", "netflix", "twitch"))
-            if m.get("i", 0) >= INACTIVO_S and not viendo:
-                inactivo = inactivo + paso
+            watching = m.get("fs") and any(x in (m.get("w") or "").lower() for x in ("youtube", "netflix", "twitch"))
+            if m.get("i", 0) >= IDLE_SECONDS and not watching:
+                idle = idle + step
             else:
-                activo = activo + paso
-                k = etiqueta(m)
-                por[k] = por.get(k, 0) + paso
-    apps = sorted(({"nombre": k, "min": round(v / 60)} for k, v in por.items()), key=lambda x: -x["min"])
-    return {"activo": round(activo / 60), "inactivo": round(inactivo / 60), "apps": [a for a in apps if a["min"] >= 1]}
+                active = active + step
+                k = label(m)
+                per_label[k] = per_label.get(k, 0) + step
+    apps = sorted(({"nombre": k, "min": round(v / 60)} for k, v in per_label.items()), key=lambda x: -x["min"])
+    return {"activo": round(active / 60), "inactivo": round(idle / 60), "apps": [a for a in apps if a["min"] >= 1]}
 
 
-def datos(cfg):
-    from . import bitacora
-    hoy = datetime.date.today()
+def build_data(cfg):
+    from . import activity_log
+    today = datetime.date.today()
     # Today: refresh the bitácora summary so the panel is up to date
-    bitacora.resumir(hoy.isoformat(), cfg)
-    dias = []
-    for i in range(DIAS_HISTORIAL - 1, -1, -1):
-        f = (hoy - datetime.timedelta(days=i)).isoformat()
-        r = _json(os.path.join(BASE, "bitacora", "dias", f + ".json"))
-        dias.append({"fecha": f, "totales": (r or {}).get("totales_min", {})})
+    activity_log.summarize_day(today.isoformat(), cfg)
+    days = []
+    for i in range(HISTORY_DAYS - 1, -1, -1):
+        f = (today - datetime.timedelta(days=i)).isoformat()
+        r = _load_json(os.path.join(BASE, "bitacora", "dias", f + ".json"))
+        days.append({"fecha": f, "totales": (r or {}).get("totales_min", {})})
     # Start at the first day with data, but show at least 7 days
-    primero = 0
-    while primero < len(dias) - 7 and not dias[primero]["totales"]:
-        primero = primero + 1
-    dias = dias[primero:]
-    resumen_hoy = _json(os.path.join(BASE, "bitacora", "dias", hoy.isoformat() + ".json")) or {}
+    first = 0
+    while first < len(days) - 7 and not days[first]["totales"]:
+        first = first + 1
+    days = days[first:]
+    today_summary = _load_json(os.path.join(BASE, "bitacora", "dias", today.isoformat() + ".json")) or {}
     # Screen time per day: exact from raw samples (kept 7 days), else from the daily summary
-    pantalla_dias = []
-    for d in dias:
-        t = tiempo_pantalla(d["fecha"])
+    screen_days = []
+    for d in days:
+        t = screen_time(d["fecha"])
         if t is None:
             tot = d["totales"]
             t = {"activo": sum(v for k, v in tot.items() if k != "ausente"), "inactivo": tot.get("ausente", 0),
                  "apps": []}
-        pantalla_dias.append({"fecha": d["fecha"], "activo": t["activo"], "inactivo": t["inactivo"],
+        screen_days.append({"fecha": d["fecha"], "activo": t["activo"], "inactivo": t["inactivo"],
                               "top": t["apps"][:3]})
-    plan = _json(os.path.join(BASE, "plan_diario.json")) or {"dias": {}, "deuda_min": 0}
-    plan_hoy = _json(os.path.expanduser("~/.local/state/vigilante/plan_hoy.json")) or {}
+    plan = _load_json(os.path.join(BASE, "plan_diario.json")) or {"dias": {}, "deuda_min": 0}
+    today_plan = _load_json(os.path.expanduser("~/.local/state/vigilante/plan_hoy.json")) or {}
 
     # Claude's evaluations and when the next one is
     ecfg = cfg.get("evaluacion_periodica", {})
-    cada = ecfg.get("cada_dias", 3)
-    ultima = _json(os.path.join(BASE, "evaluaciones", "ultima.json"))
-    evaluaciones = []
-    for ruta in sorted(glob.glob(os.path.join(BASE, "evaluaciones", "20*.json")))[-6:]:
-        e = _json(ruta)
+    every = ecfg.get("cada_dias", 3)
+    last_eval = _load_json(os.path.join(BASE, "evaluaciones", "ultima.json"))
+    evaluations = []
+    for path in sorted(glob.glob(os.path.join(BASE, "evaluaciones", "20*.json")))[-6:]:
+        e = _load_json(path)
         if e:
-            evaluaciones.append({"fecha": e["fecha"], "nota": e["nota"], "honestidad": e["honestidad"],
+            evaluations.append({"fecha": e["fecha"], "nota": e["nota"], "honestidad": e["honestidad"],
                                  "piso": e["piso_min_diario"]})
-    cerrados = sum(1 for d in plan["dias"].values() if d.get("cerrado") and d.get("resultado") != "libre")
-    from .evaluacion_periodica import vencimiento
-    vence = vencimiento(cfg, plan)
-    if vence is not None:
-        fecha = vence.date()
-        nota_proxima = "si la PC está apagada a esa hora, corre apenas la prendas"
-    elif ultima:
-        proxima = (datetime.date.fromisoformat(ultima["fecha"]) + datetime.timedelta(days=cada)).isoformat()
-        fecha = datetime.date.fromisoformat(proxima)
-        nota_proxima = "cada %d días" % cada
+    closed_days = sum(1 for d in plan["dias"].values() if d.get("cerrado") and d.get("resultado") != "libre")
+    from .periodic_evaluation import due_time
+    due = due_time(cfg, plan)
+    if due is not None:
+        day_date = due.date()
+        next_note = tr("si la PC está apagada a esa hora, corre apenas la prendas",
+                       "if the PC is off at that time, it runs as soon as you turn it on")
+    elif last_eval:
+        next_date = (datetime.date.fromisoformat(last_eval["fecha"]) + datetime.timedelta(days=every)).isoformat()
+        day_date = datetime.date.fromisoformat(next_date)
+        next_note = tr("cada %d días", "every %d days") % every
     else:
-        faltan = max(0, cada - cerrados)
-        fecha = hoy + datetime.timedelta(days=faltan)
-        nota_proxima = "la primera: cuando haya %d días de plan cerrados" % cada
-    dia_sem = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"][fecha.weekday()]
-    texto_proxima = "%s %s · %s" % (dia_sem, fecha.strftime("%d/%m"), ecfg.get("hora", "21:00"))
+        missing = max(0, every - closed_days)
+        day_date = today + datetime.timedelta(days=missing)
+        next_note = tr("la primera: cuando haya %d días de plan cerrados",
+                       "the first one: when %d plan days have been closed") % every
+    weekday_name = [tr("lun", "Mon"), tr("mar", "Tue"), tr("mié", "Wed"), tr("jue", "Thu"), tr("vie", "Fri"),
+                    tr("sáb", "Sat"), tr("dom", "Sun")][day_date.weekday()]
+    next_text = "%s %s · %s" % (weekday_name, day_date.strftime("%d/%m"), ecfg.get("hora", "21:00"))
 
     # Watcher sessions (last 10, without tests)
-    sesiones = []
-    for carpeta in sorted(glob.glob(os.path.join(RAIZ, "sesiones", "20*")))[-40:]:
-        nombre = os.path.basename(carpeta)
-        if "Prueba" in nombre:
+    sessions = []
+    for folder in sorted(glob.glob(os.path.join(ROOT, "sesiones", "20*")))[-40:]:
+        name = os.path.basename(folder)
+        if "Prueba" in name:
             continue
-        est = _json(os.path.join(carpeta, "estadisticas.json")) or {}
-        ev = _json(os.path.join(carpeta, "evaluacion_resultado.json")) or {}
-        ver = est.get("veredictos", {})
-        total = sum(ver.values()) + est.get("salteos", 0)
-        pct = round(100 * (ver.get("concentrado", 0) + est.get("salteos", 0)) / total) if total else None
-        sesiones.append({"fecha": nombre[:10], "hora": nombre[11:13] + ":" + nombre[13:15],
-                         "materia": nombre[16:].replace("-", " ")[:60], "concentrado": pct,
-                         "nota": ev.get("nota"), "plan": est.get("plan_resumen", ""),
-                         "trampas": est.get("trampas", 0),
-                         "tokens": est.get("tokens_in", 0) + est.get("tokens_out", 0),
-                         "reporte": "file://" + os.path.join(carpeta, "reporte.md")})
-    sesiones = sesiones[-10:]
+        stats = _load_json(os.path.join(folder, "estadisticas.json")) or {}
+        quiz_result = _load_json(os.path.join(folder, "evaluacion_resultado.json")) or {}
+        verdicts = stats.get("veredictos", {})
+        total = sum(verdicts.values()) + stats.get("salteos", 0)
+        pct = round(100 * (verdicts.get("concentrado", 0) + stats.get("salteos", 0)) / total) if total else None
+        sessions.append({"fecha": name[:10], "hora": name[11:13] + ":" + name[13:15],
+                         "materia": name[16:].replace("-", " ")[:60], "concentrado": pct,
+                         "nota": quiz_result.get("nota"), "plan": stats.get("plan_resumen", ""),
+                         "trampas": stats.get("trampas", 0),
+                         "tokens": stats.get("tokens_in", 0) + stats.get("tokens_out", 0),
+                         "reporte": "file://" + os.path.join(folder, "reporte.md")})
+    sessions = sessions[-10:]
 
-    plan_dias = []
-    for d in dias:
+    plan_days = []
+    for d in days:
         p = plan["dias"].get(d["fecha"])
-        plan_dias.append({"fecha": d["fecha"], "objetivo": (p or {}).get("objetivo"), "hecho": (p or {}).get("hecho"),
+        plan_days.append({"fecha": d["fecha"], "objetivo": (p or {}).get("objetivo"), "hecho": (p or {}).get("hecho"),
                           "resultado": (p or {}).get("resultado")})
-    desde = cfg.get("plan_diario", {}).get("desde", "")
-    while len(plan_dias) > 7 and plan_dias[0]["fecha"] < desde:
-        plan_dias.pop(0)
-    if plan_hoy.get("fecha") == hoy.isoformat():
-        plan_dias[-1].update({"objetivo": plan_hoy.get("objetivo"), "hecho": plan_hoy.get("hecho"),
+    since = cfg.get("plan_diario", {}).get("desde", "")
+    while len(plan_days) > 7 and plan_days[0]["fecha"] < since:
+        plan_days.pop(0)
+    if today_plan.get("fecha") == today.isoformat():
+        plan_days[-1].update({"objetivo": today_plan.get("objetivo"), "hecho": today_plan.get("hecho"),
                               "resultado": "en curso"})
 
     return {
         "generado": datetime.datetime.now().strftime("%d/%m/%Y %H:%M"),
-        "hoy": hoy.isoformat(),
-        "plan_hoy": plan_hoy,
+        "hoy": today.isoformat(),
+        "plan_hoy": today_plan,
         "desde": cfg.get("plan_diario", {}).get("desde", ""),
         "deuda": plan.get("deuda_min", 0),
-        "resumen_hoy": resumen_hoy,
-        "pantalla_hoy": tiempo_pantalla(hoy.isoformat()) or {"activo": 0, "inactivo": 0, "apps": []},
-        "pantalla_dias": pantalla_dias,
-        "dias": dias,
-        "plan_dias": plan_dias,
-        "ultima_eval": ultima,
-        "evaluaciones": evaluaciones,
-        "proxima_eval": texto_proxima,
-        "proxima_nota": nota_proxima,
-        "sesiones": sesiones,
+        "resumen_hoy": today_summary,
+        "pantalla_hoy": screen_time(today.isoformat()) or {"activo": 0, "inactivo": 0, "apps": []},
+        "pantalla_dias": screen_days,
+        "dias": days,
+        "plan_dias": plan_days,
+        "ultima_eval": last_eval,
+        "evaluaciones": evaluations,
+        "proxima_eval": next_text,
+        "proxima_nota": next_note,
+        "sesiones": sessions,
+        "ui": _ui_texts(),   # visible texts of the template, in the configured language
     }
 
 
-PLANTILLA = r"""<!doctype html>
-<html lang="es"><head><meta charset="utf-8">
-<title>Vigilante · Mi día</title>
+def _ui_texts():
+    """Every visible text of the HTML template, in the configured language. The Spanish
+    values are exactly the original texts of the panel."""
+    ui = {
+        "lang": tr("es", "en"),
+        "title": tr("Vigilante · Mi día", "Vigilante · My day"),
+        "h1": tr("👁 Mi día", "👁 My day"),
+        "h_today_hourly": tr("Hoy, hora por hora", "Today, hour by hour"),
+        "h_moments": tr("Ocio y tiempo muerto de hoy", "Today's leisure and dead time"),
+        "h_apps": tr("Tiempo en pantalla hoy (por app y sitio)", "Screen time today (by app and site)"),
+        "apps_sub": tr("Minutos en primer plano mientras usabas la PC. Sin adivinar categorías.", "Minutes in the foreground while you were using the PC. No guessing categories."),
+        "h_pc": tr("La PC hoy", "The PC today"),
+        "h_hist": tr("Días anteriores: PC en uso vs inactiva", "Previous days: PC in use vs idle"),
+        "leg_in_use": tr("en uso", "in use"),
+        "leg_idle": tr("inactiva (prendida sin tocar)", "idle (on but untouched)"),
+        "view_table": tr("Ver como tabla", "View as table"),
+        "h_plan": tr("Plan diario: estudio verificado vs objetivo", "Daily plan: verified study vs target"),
+        "leg_verified": tr("verificado", "verified"),
+        "leg_target": tr("objetivo", "target"),
+        "h_eval": tr("Evaluación de Claude", "Claude's evaluation"),
+        "h_sessions": tr("Sesiones del vigilante", "Watcher sessions"),
+        "cat_estudio": tr("📚 estudio", "📚 study"),
+        "cat_ocio": tr("📺 ocio", "📺 leisure"),
+        "cat_musica": tr("🎵 música", "🎵 music"),
+        "cat_muerto": tr("🌀 tiempo muerto", "🌀 dead time"),
+        "cat_otro": tr("💻 otro", "💻 other"),
+        "cat_ausente": tr("💤 ausente", "💤 away"),
+        "updated": tr("Actualizado %s · todo se calcula en tu PC", "Updated %s · everything is computed on your PC"),
+        "plan_today": tr("Plan de hoy", "Today's plan"),
+        "free": tr("Libre", "Free"),
+        "plan_starts": tr("el plan arranca el", "the plan starts on"),
+        "no_target": tr("sin objetivo para este día", "no target for this day"),
+        "done": tr("✔ cumplido", "✔ done"),
+        "on_track": tr("● al día", "● on track"),
+        "behind": tr("▲ atrasado", "▲ behind"),
+        "tick_tip": tr("la rayita es lo que deberías llevar a esta hora", "the tick is where you should be at this time"),
+        "expected": tr("a esta hora deberías llevar ~", "at this time you should have ~"),
+        "limit": tr("límite", "limit"),
+        "debt_streak": tr("Deuda y racha", "Debt and streak"),
+        "debt_note": tr("deuda incluida hoy · racha ", "debt included today · streak "),
+        "day": tr("día", "day"),
+        "days": tr("días", "days"),
+        "screen_today": tr("Pantalla hoy", "Screen today"),
+        "in_use": tr("en uso", "in use"),
+        "idle": tr("inactiva", "idle"),
+        "most_used": tr("más usado:", "most used:"),
+        "next_eval": tr("Próxima evaluación de Claude", "Claude's next evaluation"),
+        "last_eval": tr("última: ", "last: "),
+        "floor": tr("piso", "floor"),
+        "min_per_day": tr("min/día", "min/day"),
+        "no_data_today": tr("Todavía no hay datos de hoy.", "There is no data for today yet."),
+        "hover_hint": tr("Pasá el mouse por cada bloque para ver qué estabas haciendo.", "Hover over each block to see what you were doing."),
+        "nothing_5": tr("Nada de 5 minutos o más. Bien.", "Nothing of 5 minutes or more. Good."),
+        "before": tr("antes:", "before:"),
+        "app_detail": tr("(detalle por app: solo los últimos 7 días)", "(per-app detail: only the last 7 days)"),
+        "weekdays": [tr("dom", "Sun"), tr("lun", "Mon"), tr("mar", "Tue"), tr("mié", "Wed"), tr("jue", "Thu"), tr("vie", "Fri"), tr("sáb", "Sat")],
+        "t_day": tr("Día", "Day"),
+        "t_in_use": tr("En uso", "In use"),
+        "t_idle": tr("Inactiva", "Idle"),
+        "t_on": tr("Encendida", "On"),
+        "t_most": tr("Lo más usado", "Most used"),
+        "on_screen_today": tr("en pantalla hoy", "on screen today"),
+        "pc_on": tr("Encendida (con la bitácora corriendo)", "On (with the activity log running)"),
+        "pc_note": tr("Inactiva = prendida sin teclado ni mouse por más de 2 min (un video a pantalla completa cuenta como en uso).\n  Las horas con la PC apagada o suspendida no cuentan.", "Idle = on with no keyboard or mouse for more than 2 min (a fullscreen video counts as in use).\n  Hours with the PC off or suspended do not count."),
+        "verified_of": tr("verificado ", "verified "),
+        "of": tr("de", "of"),
+        "next": tr("Próxima:", "Next:"),
+        "eval_explain": tr("Mira tu estudio verificado y lo que cambiaste en SP y en la config, y fija un piso que no podés bajar.", "It looks at your verified study and what you changed in SP and in the config, and sets a floor you cannot lower."),
+        "honesty": tr("honestidad: ", "honesty: "),
+        "min_per_workday": tr("min por día hábil", "min per working day"),
+        "cheats_found": tr("Trampas detectadas", "Cheats detected"),
+        "no_eval": tr("Todavía no hubo ninguna evaluación.", "There has been no evaluation yet."),
+        "t_date": tr("Fecha", "Date"),
+        "t_grade": tr("Nota", "Grade"),
+        "t_honesty": tr("Honestidad", "Honesty"),
+        "t_floor": tr("Piso", "Floor"),
+        "no_sessions": tr("Todavía no hay sesiones.", "There are no sessions yet."),
+        "t_time": tr("Hora", "Time"),
+        "t_subject": tr("Materia / tarea", "Subject / task"),
+        "t_focused": tr("Concentrado", "Focused"),
+        "t_cheats": tr("Trampas", "Cheats"),
+        "t_plan": tr("Plan", "Plan"),
+        "report_link": tr("reporte", "report"),
+    }
+    # Persisted values shown as words (the values themselves stay in Spanish)
+    ui["cat_names"] = {"estudio": tr("estudio", "study"), "ocio": tr("ocio", "leisure"), "musica": tr("música", "music"),
+                       "muerto": tr("tiempo muerto", "dead time"), "otro": tr("otro", "other"),
+                       "ausente": tr("ausente", "away")}
+    ui["honesty_values"] = {"bien": tr("bien", "good"), "dudosa": tr("dudosa", "doubtful"), "trampa": tr("trampa", "cheating")}
+    return ui
+
+
+TEMPLATE = r"""<!doctype html>
+<html lang="__U_lang__"><head><meta charset="utf-8">
+<title>__U_title__</title>
 <style>
 .viz-root{color-scheme:dark;--surface-0:#111110;--surface-1:#1a1a19;--surface-2:#242422;--line:#3a3a37;
  --text-primary:#f0efec;--text-secondary:#c3c2b7;--text-muted:#8f8e86;
@@ -247,63 +352,64 @@ a{color:var(--s-estudio)}
 details summary{cursor:pointer;color:var(--text-secondary);font-size:13px;margin-top:8px}
 </style></head>
 <body><div class="viz-root">
-<h1>👁 Mi día</h1><div class="sub" id="gen"></div>
+<h1>__U_h1__</h1><div class="sub" id="gen"></div>
 <div class="grid g4" style="margin-top:18px" id="tiles"></div>
 <div class="grid g2" style="margin-top:16px">
- <div class="card"><h2>Hoy, hora por hora</h2><div class="legend" id="leg1"></div><div id="timeline"></div>
+ <div class="card"><h2>__U_h_today_hourly__</h2><div class="legend" id="leg1"></div><div id="timeline"></div>
   <div class="sub" id="tl-note" style="margin-top:6px"></div></div>
- <div class="card"><h2>Ocio y tiempo muerto de hoy</h2><div id="momentos"></div></div>
+ <div class="card"><h2>__U_h_moments__</h2><div id="momentos"></div></div>
 </div>
 <div class="grid g2" style="margin-top:16px">
- <div class="card"><h2>Tiempo en pantalla hoy (por app y sitio)</h2>
-  <div class="sub" style="margin-bottom:10px">Minutos en primer plano mientras usabas la PC. Sin adivinar categorías.</div>
+ <div class="card"><h2>__U_h_apps__</h2>
+  <div class="sub" style="margin-bottom:10px">__U_apps_sub__</div>
   <div id="apps"></div></div>
- <div class="card"><h2>La PC hoy</h2><div id="pc"></div></div>
+ <div class="card"><h2>__U_h_pc__</h2><div id="pc"></div></div>
 </div>
-<div class="card" style="margin-top:16px"><h2>Días anteriores: PC en uso vs inactiva</h2>
- <div class="legend"><span><i class="sw" style="background:var(--s-estudio)"></i>en uso</span>
- <span><i class="sw" style="background:var(--s-ausente)"></i>inactiva (prendida sin tocar)</span></div><div id="hist"></div>
- <details><summary>Ver como tabla</summary><div id="hist-tabla"></div></details></div>
+<div class="card" style="margin-top:16px"><h2>__U_h_hist__</h2>
+ <div class="legend"><span><i class="sw" style="background:var(--s-estudio)"></i>__U_leg_in_use__</span>
+ <span><i class="sw" style="background:var(--s-ausente)"></i>__U_leg_idle__</span></div><div id="hist"></div>
+ <details><summary>__U_view_table__</summary><div id="hist-tabla"></div></details></div>
 <div class="grid g2" style="margin-top:16px">
- <div class="card"><h2>Plan diario: estudio verificado vs objetivo</h2>
-  <div class="legend"><span><i class="sw" style="background:var(--s-estudio)"></i>verificado</span>
-  <span><i class="sw" style="background:var(--text-secondary);width:14px;height:3px;border-radius:1px"></i>objetivo</span></div>
+ <div class="card"><h2>__U_h_plan__</h2>
+  <div class="legend"><span><i class="sw" style="background:var(--s-estudio)"></i>__U_leg_verified__</span>
+  <span><i class="sw" style="background:var(--text-secondary);width:14px;height:3px;border-radius:1px"></i>__U_leg_target__</span></div>
   <div id="plan"></div></div>
- <div class="card"><h2>Evaluación de Claude</h2><div id="eval"></div></div>
+ <div class="card"><h2>__U_h_eval__</h2><div id="eval"></div></div>
 </div>
-<div class="card" style="margin-top:16px"><h2>Sesiones del vigilante</h2><div id="sesiones"></div></div>
+<div class="card" style="margin-top:16px"><h2>__U_h_sessions__</h2><div id="sesiones"></div></div>
 </div>
 <div class="tip" id="tip"></div>
 <script>
 const D = __DATOS__;
-const CATS = [["estudio","📚 estudio"],["ocio","📺 ocio"],["musica","🎵 música"],["muerto","🌀 tiempo muerto"],["otro","💻 otro"]];
+const U = D.ui;
+const CATS = [["estudio",U.cat_estudio],["ocio",U.cat_ocio],["musica",U.cat_musica],["muerto",U.cat_muerto],["otro",U.cat_otro]];
 const tip = document.getElementById("tip");
 function showTip(e, html){tip.innerHTML=html;tip.style.display="block";tip.style.left=Math.min(e.clientX+14,innerWidth-360)+"px";tip.style.top=(e.clientY+14)+"px";}
 function hideTip(){tip.style.display="none";}
 function el(tag, attrs, parent){const n=document.createElementNS("http://www.w3.org/2000/svg",tag);for(const k in attrs)n.setAttribute(k,attrs[k]);if(parent)parent.appendChild(n);return n;}
 function fmt(m){if(m==null)return "—";const h=Math.floor(m/60),r=m%60;return h?(h+" h "+(r?r+" min":"")):(m+" min");}
 function legend(id, withAusente){const L=document.getElementById(id);for(const [k,n] of CATS)L.innerHTML+=`<span><i class="sw" style="background:var(--s-${k})"></i>${n}</span>`;
- if(withAusente)L.innerHTML+=`<span><i class="sw" style="background:var(--s-ausente)"></i>💤 ausente</span>`;}
-document.getElementById("gen").textContent = "Actualizado " + D.generado + " · todo se calcula en tu PC";
+ if(withAusente)L.innerHTML+=`<span><i class="sw" style="background:var(--s-ausente)"></i>${U.cat_ausente}</span>`;}
+document.getElementById("gen").textContent = U.updated.replace("%s", D.generado);
 
 // ---------- tiles
 (function(){
  const p=D.plan_hoy||{}, t=document.getElementById("tiles"), T=(D.resumen_hoy||{}).totales_min||{};
  let plan;
- if(D.hoy < D.desde){plan=`<div class="lbl">Plan de hoy</div><div class="big">Libre</div><div class="note">el plan arranca el ${D.desde}</div>`;}
- else if(!p.objetivo){plan=`<div class="lbl">Plan de hoy</div><div class="big">Libre</div><div class="note">sin objetivo para este día</div>`;}
+ if(D.hoy < D.desde){plan=`<div class="lbl">${U.plan_today}</div><div class="big">${U.free}</div><div class="note">${U.plan_starts} ${D.desde}</div>`;}
+ else if(!p.objetivo){plan=`<div class="lbl">${U.plan_today}</div><div class="big">${U.free}</div><div class="note">${U.no_target}</div>`;}
  else{const pct=Math.min(100,100*p.hecho/p.objetivo), esp=Math.min(100,100*(p.esperado||0)/p.objetivo);
-  const est=p.hecho>=p.objetivo?'<span class="ok">✔ cumplido</span>':(p.hecho>=(p.esperado||0)?'<span class="warn">● al día</span>':'<span class="bad">▲ atrasado</span>');
-  plan=`<div class="lbl">Plan de hoy · ${est}</div><div class="big">${p.hecho} / ${p.objetivo} min</div>
-  <div class="bar" title="la rayita es lo que deberías llevar a esta hora"><i style="width:${pct}%"></i><b style="left:${esp}%"></b></div>
-  <div class="note">a esta hora deberías llevar ~${p.esperado} · límite ${p.limite}</div>`;}
+  const est=p.hecho>=p.objetivo?'<span class="ok">'+U.done+'</span>':(p.hecho>=(p.esperado||0)?'<span class="warn">'+U.on_track+'</span>':'<span class="bad">'+U.behind+'</span>');
+  plan=`<div class="lbl">${U.plan_today} · ${est}</div><div class="big">${p.hecho} / ${p.objetivo} min</div>
+  <div class="bar" title="${U.tick_tip}"><i style="width:${pct}%"></i><b style="left:${esp}%"></b></div>
+  <div class="note">${U.expected}${p.esperado} · ${U.limit} ${p.limite}</div>`;}
  t.innerHTML += `<div class="card tile">${plan}</div>`;
- t.innerHTML += `<div class="card tile"><div class="lbl">Deuda y racha</div><div class="big">${p.deuda||0} min</div><div class="note">deuda incluida hoy · racha ${p.racha||0} día${(p.racha||0)==1?"":"s"} 🔥</div></div>`;
+ t.innerHTML += `<div class="card tile"><div class="lbl">${U.debt_streak}</div><div class="big">${p.deuda||0} min</div><div class="note">${U.debt_note}${p.racha||0} ${(p.racha||0)==1?U.day:U.days} 🔥</div></div>`;
  const P=D.pantalla_hoy||{}, top=(P.apps||[])[0];
- t.innerHTML += `<div class="card tile"><div class="lbl">Pantalla hoy</div><div class="big">${fmt(P.activo||0)}</div><div class="note">en uso · inactiva ${fmt(P.inactivo||0)}${top?(" · más usado: "+top.nombre):""}</div></div>`;
+ t.innerHTML += `<div class="card tile"><div class="lbl">${U.screen_today}</div><div class="big">${fmt(P.activo||0)}</div><div class="note">${U.in_use} · ${U.idle} ${fmt(P.inactivo||0)}${top?(" · "+U.most_used+" "+top.nombre):""}</div></div>`;
  const u=D.ultima_eval;
- t.innerHTML += `<div class="card tile"><div class="lbl">Próxima evaluación de Claude</div><div class="big" style="font-size:24px">${D.proxima_eval}</div>
-  <div class="note">${u?("última: "+u.nota+"/10 · piso "+u.piso_min_diario+" min/día"):D.proxima_nota}</div></div>`;
+ t.innerHTML += `<div class="card tile"><div class="lbl">${U.next_eval}</div><div class="big" style="font-size:24px">${D.proxima_eval}</div>
+  <div class="note">${u?(U.last_eval+u.nota+"/10 · "+U.floor+" "+u.piso_min_diario+" "+U.min_per_day):D.proxima_nota}</div></div>`;
 })();
 
 // ---------- timeline of today
@@ -316,7 +422,7 @@ document.getElementById("gen").textContent = "Actualizado " + D.generado + " · 
  for(let i=0;i<B.length;i++){ if(B[i].cat==="ausente"&&B[i].min>=90&&activo<20){B=B.slice(i+1);activo=0;i=-1;continue;}
    if(B[i].cat!=="ausente")activo+=B[i].min; if(activo>=20)break; }
  while(B.length&&B[0].cat==="ausente")B.shift(); while(B.length&&B[B.length-1].cat==="ausente")B.pop();
- if(!B.length){box.innerHTML='<div class="sub">Todavía no hay datos de hoy.</div>';return;}
+ if(!B.length){box.innerHTML='<div class="sub">'+U.no_data_today+'</div>';return;}
  const toMin=s=>{const [h,m]=s.split(":").map(Number);return h*60+m;};
  let ini=Math.floor(toMin(B[0].inicio)/60)*60, fin=Math.ceil((toMin(B[B.length-1].fin)+1)/60)*60; if(fin-ini<120)fin=ini+120;
  const W=640,H=86,pad=8, x=m=>pad+(m-ini)/(fin-ini)*(W-2*pad);
@@ -325,17 +431,17 @@ document.getElementById("gen").textContent = "Actualizado " + D.generado + " · 
   const tx=el("text",{x:x(h),y:76,"text-anchor":"middle"},s);tx.textContent=String(h/60).padStart(2,"0")+"h";}
  for(const b of B){const a=x(toMin(b.inicio)), w=Math.max(2,x(toMin(b.fin)+1)-a-2);
   const r=el("rect",{x:a,y:14,width:w,height:38,rx:4,fill:`var(--s-${b.cat})`},s);
-  r.addEventListener("mousemove",e=>showTip(e,`<b>${b.inicio}–${b.fin}</b> · ${b.cat} · ${b.min} min<br><span class="sub">${(b.principal||[]).slice(0,2).join("<br>")}</span>`));
+  r.addEventListener("mousemove",e=>showTip(e,`<b>${b.inicio}–${b.fin}</b> · ${U.cat_names[b.cat]||b.cat} · ${b.min} min<br><span class="sub">${(b.principal||[]).slice(0,2).join("<br>")}</span>`));
   r.addEventListener("mouseleave",hideTip);}
- document.getElementById("tl-note").textContent="Pasá el mouse por cada bloque para ver qué estabas haciendo.";
+ document.getElementById("tl-note").textContent=U.hover_hint;
 })();
 
 // ---------- leisure / dead-time moments
 (function(){
  const M=(D.resumen_hoy||{}).momentos||[], box=document.getElementById("momentos");
- if(!M.length){box.innerHTML='<div class="sub">Nada de 5 minutos o más. Bien.</div>';return;}
+ if(!M.length){box.innerHTML='<div class="sub">'+U.nothing_5+'</div>';return;}
  for(const m of M){box.innerHTML+=`<div class="mom"><span class="h">${m.hora}</span><span><i class="sw" style="background:var(--s-${m.cat})"></i></span>
-  <span><b>${m.cat} · ${m.min} min</b><br><span class="sub">${(m.que||[]).map(x=>x.slice(0,60)).join(" / ")}<br>antes: ${m.antes||"—"}</span></span></div>`;}
+  <span><b>${U.cat_names[m.cat]||m.cat} · ${m.min} min</b><br><span class="sub">${(m.que||[]).map(x=>x.slice(0,60)).join(" / ")}<br>${U.before} ${m.antes||"—"}</span></span></div>`;}
 })();
 
 // ---------- days: in use vs idle (top apps in the tooltip)
@@ -348,16 +454,16 @@ document.getElementById("gen").textContent = "Actualizado " + D.generado + " · 
  for(let v=0;v<=top;v+=step){el("line",{x1:L,x2:W-R,y1:y(v),y2:y(v),stroke:"var(--line)","stroke-width":v?1:1.5,"stroke-dasharray":v?"2 4":""},s);
   const t=el("text",{x:L-6,y:y(v)+4,"text-anchor":"end"},s);t.textContent=v?(v/60)+"h":"0";}
  days.forEach((d,i)=>{const cx=L+cw*i+cw/2;
-  const apps=(d.top||[]).map(a=>a.nombre+" "+fmt(a.min)).join("<br>")||"<span class='sub'>(detalle por app: solo los últimos 7 días)</span>";
-  const tipTxt=`<b>${d.fecha}</b><br>en uso ${fmt(d.activo)} · inactiva ${fmt(d.inactivo)}<br>${apps}`;
+  const apps=(d.top||[]).map(a=>a.nombre+" "+fmt(a.min)).join("<br>")||"<span class='sub'>"+U.app_detail+"</span>";
+  const tipTxt=`<b>${d.fecha}</b><br>${U.in_use} ${fmt(d.activo)} · ${U.idle} ${fmt(d.inactivo)}<br>${apps}`;
   const segs=[["activo","var(--s-estudio)"],["inactivo","var(--s-ausente)"]]; let acc=0;
   segs.forEach(([k,c])=>{const v=d[k]; if(!v)return; const y1=y(acc+v), y0=y(acc);
    const r=el("rect",{x:cx-bw/2,y:y1,width:bw,height:Math.max(1,y0-y1-2),rx:(acc+v===tot[i])?4:0,fill:c},s);
    r.addEventListener("mousemove",e=>showTip(e,tipTxt)); r.addEventListener("mouseleave",hideTip); acc+=v;});
   const lab=el("text",{x:cx,y:H-14,"text-anchor":"middle"},s); const f=new Date(d.fecha+"T12:00");
-  lab.textContent=["dom","lun","mar","mié","jue","vie","sáb"][f.getDay()]+" "+d.fecha.slice(8);
+  lab.textContent=U.weekdays[f.getDay()]+" "+d.fecha.slice(8);
   if(d.fecha===D.hoy)lab.setAttribute("style","fill:var(--text-primary);font-weight:700");});
- let t='<table><tr><th>Día</th><th>En uso</th><th>Inactiva</th><th>Encendida</th><th>Lo más usado</th></tr>';
+ let t=`<table><tr><th>${U.t_day}</th><th>${U.t_in_use}</th><th>${U.t_idle}</th><th>${U.t_on}</th><th>${U.t_most}</th></tr>`;
  days.forEach((d,i)=>{t+=`<tr><td>${d.fecha}</td><td class="n">${fmt(d.activo)}</td><td class="n">${fmt(d.inactivo)}</td><td class="n">${fmt(tot[i])}</td><td class="wrap">${(d.top||[]).map(a=>a.nombre).join(", ")}</td></tr>`;});
  document.getElementById("hist-tabla").innerHTML=t+"</table>";
 })();
@@ -365,14 +471,14 @@ document.getElementById("gen").textContent = "Actualizado " + D.generado + " · 
 // ---------- today's screen time per app/site (one series: horizontal bars, labeled)
 (function(){
  const P=D.pantalla_hoy||{}, A=(P.apps||[]).slice(0,14), box=document.getElementById("apps");
- if(!A.length){box.innerHTML='<div class="sub">Todavía no hay datos de hoy.</div>';return;}
+ if(!A.length){box.innerHTML='<div class="sub">'+U.no_data_today+'</div>';return;}
  const maxV=Math.max(...A.map(a=>a.min)); const rowH=26, W=640, L=170, R=70, H=A.length*rowH+6;
  const s=el("svg",{viewBox:`0 0 ${W} ${H}`,width:"100%"},box);
  A.forEach((a,i)=>{const yy=i*rowH+4, w=Math.max(3,(W-L-R)*a.min/maxV);
   const n=el("text",{x:L-10,y:yy+15,"text-anchor":"end"},s); n.textContent=a.nombre.length>24?a.nombre.slice(0,23)+"…":a.nombre;
   n.setAttribute("style","fill:var(--text-secondary);font-size:12.5px");
   const r=el("rect",{x:L,y:yy+3,width:w,height:rowH-10,rx:4,fill:"var(--s-estudio)"},s);
-  r.addEventListener("mousemove",e=>showTip(e,`<b>${a.nombre}</b><br>${fmt(a.min)} en pantalla hoy`)); r.addEventListener("mouseleave",hideTip);
+  r.addEventListener("mousemove",e=>showTip(e,`<b>${a.nombre}</b><br>${fmt(a.min)} ${U.on_screen_today}`)); r.addEventListener("mouseleave",hideTip);
   const v=el("text",{x:L+w+8,y:yy+15},s); v.textContent=fmt(a.min); v.setAttribute("style","fill:var(--text-primary);font-size:12.5px");});
 })();
 
@@ -380,12 +486,11 @@ document.getElementById("gen").textContent = "Actualizado " + D.generado + " · 
 (function(){
  const P=D.pantalla_hoy||{}, box=document.getElementById("pc"), on=(P.activo||0)+(P.inactivo||0);
  const pu=on?Math.round(100*(P.activo||0)/on):0;
- box.innerHTML=`<div class="tile"><div class="lbl">Encendida (con la bitácora corriendo)</div><div class="big">${fmt(on)}</div></div>
+ box.innerHTML=`<div class="tile"><div class="lbl">${U.pc_on}</div><div class="big">${fmt(on)}</div></div>
   <div class="bar" style="height:16px;margin:12px 0 8px"><i style="width:${pu}%"></i></div>
-  <div class="legend"><span><i class="sw" style="background:var(--s-estudio)"></i>en uso ${fmt(P.activo||0)} (${pu}%)</span>
-  <span><i class="sw" style="background:var(--s-ausente)"></i>inactiva ${fmt(P.inactivo||0)}</span></div>
-  <div class="sub">Inactiva = prendida sin teclado ni mouse por más de 2 min (un video a pantalla completa cuenta como en uso).
-  Las horas con la PC apagada o suspendida no cuentan.</div>`;
+  <div class="legend"><span><i class="sw" style="background:var(--s-estudio)"></i>${U.in_use} ${fmt(P.activo||0)} (${pu}%)</span>
+  <span><i class="sw" style="background:var(--s-ausente)"></i>${U.idle} ${fmt(P.inactivo||0)}</span></div>
+  <div class="sub">${U.pc_note}</div>`;
  document.querySelector("#pc .bar").style.background="var(--s-ausente)";
 })();
 
@@ -399,7 +504,7 @@ document.getElementById("gen").textContent = "Actualizado " + D.generado + " · 
   const t=el("text",{x:L-6,y:y(v)+4,"text-anchor":"end"},s);t.textContent=v/60+"h";}
  P.forEach((p,i)=>{const cx=L+cw*i+cw/2;
   if(p.hecho){const r=el("rect",{x:cx-bw/2,y:y(p.hecho),width:bw,height:Math.max(1,y(0)-y(p.hecho)),rx:4,fill:"var(--s-estudio)"},s);
-   r.addEventListener("mousemove",e=>showTip(e,`<b>${p.fecha}</b><br>verificado ${fmt(p.hecho)} de ${fmt(p.objetivo)}<br>${p.resultado||""}`));r.addEventListener("mouseleave",hideTip);}
+   r.addEventListener("mousemove",e=>showTip(e,`<b>${p.fecha}</b><br>${U.verified_of} ${fmt(p.hecho)} ${U.of} ${fmt(p.objetivo)}<br>${p.resultado||""}`));r.addEventListener("mouseleave",hideTip);}
   if(p.objetivo){el("line",{x1:cx-bw/2-4,x2:cx+bw/2+4,y1:y(p.objetivo),y2:y(p.objetivo),stroke:"var(--text-secondary)","stroke-width":2.5,"stroke-linecap":"round"},s);}
   if(i%2===P.length%2||P.length<8){const lab=el("text",{x:cx,y:H-10,"text-anchor":"middle"},s);lab.textContent=p.fecha.slice(8)+"/"+p.fecha.slice(5,7);}});
 })();
@@ -407,43 +512,47 @@ document.getElementById("gen").textContent = "Actualizado " + D.generado + " · 
 // ---------- Claude's evaluation
 (function(){
  const u=D.ultima_eval, box=document.getElementById("eval");
- let h=`<div class="sub">Próxima: <b style="color:var(--text-primary)">${D.proxima_eval}</b>. Mira tu estudio verificado y lo que cambiaste en SP y en la config, y fija un piso que no podés bajar.</div>`;
+ let h=`<div class="sub">${U.next} <b style="color:var(--text-primary)">${D.proxima_eval}</b>. ${U.eval_explain}</div>`;
  if(u){const cls=u.honestidad==="bien"?"ok":(u.honestidad==="trampa"?"bad":"warn");
-  h+=`<div style="margin-top:12px;font-size:28px;font-weight:700">${u.nota}/10 <span class="pill ${cls}">honestidad: ${u.honestidad}</span></div>
-  <div class="sub">${u.fecha} · ${u.modelo} · piso ${u.piso_min_diario} min por día hábil</div><p>${u.mensaje}</p>`;
-  if((u.trampas||[]).length)h+=`<details open><summary>Trampas detectadas (${u.trampas.length})</summary>`+u.trampas.map(t=>`<div class="mom"><span>⚠</span><span><b>${t.que}</b><br><span class="sub">${t.evidencia}</span></span></div>`).join("")+`</details>`;}
- else h+=`<p class="sub">Todavía no hubo ninguna evaluación.</p>`;
- if((D.evaluaciones||[]).length>1)h+=`<table style="margin-top:10px"><tr><th>Fecha</th><th>Nota</th><th>Honestidad</th><th>Piso</th></tr>`+D.evaluaciones.map(e=>`<tr><td>${e.fecha}</td><td class="n">${e.nota}</td><td>${e.honestidad}</td><td class="n">${e.piso}</td></tr>`).join("")+`</table>`;
+  h+=`<div style="margin-top:12px;font-size:28px;font-weight:700">${u.nota}/10 <span class="pill ${cls}">${U.honesty} ${U.honesty_values[u.honestidad]||u.honestidad}</span></div>
+  <div class="sub">${u.fecha} · ${u.modelo} · ${U.floor} ${u.piso_min_diario} ${U.min_per_workday}</div><p>${u.mensaje}</p>`;
+  if((u.trampas||[]).length)h+=`<details open><summary>${U.cheats_found} (${u.trampas.length})</summary>`+u.trampas.map(t=>`<div class="mom"><span>⚠</span><span><b>${t.que}</b><br><span class="sub">${t.evidencia}</span></span></div>`).join("")+`</details>`;}
+ else h+=`<p class="sub">${U.no_eval}</p>`;
+ if((D.evaluaciones||[]).length>1)h+=`<table style="margin-top:10px"><tr><th>${U.t_date}</th><th>${U.t_grade}</th><th>${U.t_honesty}</th><th>${U.t_floor}</th></tr>`+D.evaluaciones.map(e=>`<tr><td>${e.fecha}</td><td class="n">${e.nota}</td><td>${U.honesty_values[e.honestidad]||e.honestidad}</td><td class="n">${e.piso}</td></tr>`).join("")+`</table>`;
  box.innerHTML=h;
 })();
 
 // ---------- sessions
 (function(){
  const S=D.sesiones, box=document.getElementById("sesiones");
- if(!S.length){box.innerHTML='<div class="sub">Todavía no hay sesiones.</div>';return;}
- let t='<table><tr><th>Fecha</th><th>Hora</th><th>Materia / tarea</th><th>Concentrado</th><th>Nota</th><th>Trampas</th><th>Plan</th><th></th></tr>';
+ if(!S.length){box.innerHTML='<div class="sub">'+U.no_sessions+'</div>';return;}
+ let t=`<table><tr><th>${U.t_date}</th><th>${U.t_time}</th><th>${U.t_subject}</th><th>${U.t_focused}</th><th>${U.t_grade}</th><th>${U.t_cheats}</th><th>${U.t_plan}</th><th></th></tr>`;
  for(const s of S.slice().reverse()){const c=s.concentrado==null?"—":s.concentrado+"%";
   const cls=s.concentrado==null?"":(s.concentrado>=80?"ok":(s.concentrado>=50?"warn":"bad"));
-  t+=`<tr><td>${s.fecha}</td><td>${s.hora}</td><td class="wrap">${s.materia}</td><td class="n ${cls}">${c}</td><td class="n">${s.nota??"—"}</td><td class="n">${s.trampas||0}</td><td class="sub wrap">${s.plan||""}</td><td><a href="${s.reporte}">reporte</a></td></tr>`;}
+  t+=`<tr><td>${s.fecha}</td><td>${s.hora}</td><td class="wrap">${s.materia}</td><td class="n ${cls}">${c}</td><td class="n">${s.nota??"—"}</td><td class="n">${s.trampas||0}</td><td class="sub wrap">${s.plan||""}</td><td><a href="${s.reporte}">${U.report_link}</a></td></tr>`;}
  box.innerHTML=t+"</table>";
 })();
 </script></body></html>"""
 
 
-def generar(cfg=None):
+def generate(cfg=None):
     if cfg is None:
-        cfg = cfgmod.cargar()
-    d = datos(cfg)
-    html = PLANTILLA.replace("__DATOS__", json.dumps(d, ensure_ascii=False).replace("</", "<\\/"))
+        cfg = cfgmod.load()
+    d = build_data(cfg)
+    page = TEMPLATE.replace("__DATOS__", json.dumps(d, ensure_ascii=False).replace("</", "<\\/"))
+    # Static texts of the template (the JS ones come inside the data, as D.ui)
+    for key, text in d["ui"].items():
+        if isinstance(text, str):
+            page = page.replace("__U_%s__" % key, html.escape(text, quote=False))
     os.makedirs(BASE, exist_ok=True)
-    with open(SALIDA, "w") as f:
-        f.write(html)
-    return SALIDA
+    with open(OUTPUT_FILE, "w") as f:
+        f.write(page)
+    return OUTPUT_FILE
 
 
 if __name__ == "__main__":
-    ruta = generar()
-    print(ruta)
-    if "--abrir" in sys.argv:
-        subprocess.Popen(["xdg-open", ruta], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    path = generate()
+    print(path)
+    if "--open" in sys.argv or "--abrir" in sys.argv:
+        subprocess.Popen(["xdg-open", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True)

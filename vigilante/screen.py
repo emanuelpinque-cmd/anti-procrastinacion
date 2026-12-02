@@ -6,7 +6,7 @@ import subprocess
 from PIL import Image
 
 
-def ventana_activa():
+def active_window():
     """Return dict with class, title and pid of the focused window (or empty values)."""
     v = {"clase": "", "titulo": "", "pid": 0, "direccion": ""}
     try:
@@ -23,125 +23,125 @@ def ventana_activa():
     return v
 
 
-def ventanas_visibles():
+def visible_windows():
     """Windows on the workspaces shown right now (one per monitor).
 
     Returns a list of dicts (clase, titulo, pid, direccion, enfocada, monitor).
     The focused one goes first.
     """
-    lista = []
+    result = []
     try:
-        mons = json.loads(subprocess.run(["hyprctl", "monitors", "-j"], capture_output=True,
-                                         text=True, timeout=5).stdout)
-        clientes = json.loads(subprocess.run(["hyprctl", "clients", "-j"], capture_output=True,
+        monitors = json.loads(subprocess.run(["hyprctl", "monitors", "-j"], capture_output=True,
                                              text=True, timeout=5).stdout)
-        foco = ventana_activa()["direccion"]
+        clients = json.loads(subprocess.run(["hyprctl", "clients", "-j"], capture_output=True,
+                                            text=True, timeout=5).stdout)
+        focused = active_window()["direccion"]
     except (subprocess.SubprocessError, json.JSONDecodeError, OSError):
-        return lista
-    activos = []
-    for m in mons:
-        activos.append(m["activeWorkspace"]["id"])
-    for c in clientes:
+        return result
+    active_workspaces = []
+    for m in monitors:
+        active_workspaces.append(m["activeWorkspace"]["id"])
+    for c in clients:
         visible = c.get("mapped", True) and not c.get("hidden", False)
-        en_pantalla = c["workspace"]["id"] in activos or c.get("pinned", False)
-        if visible and en_pantalla and c.get("class", "").lower() != "vigilante-popup":
+        on_screen = c["workspace"]["id"] in active_workspaces or c.get("pinned", False)
+        if visible and on_screen and c.get("class", "").lower() != "vigilante-popup":
             v = {"clase": c.get("class", ""), "titulo": c.get("title", ""), "pid": c.get("pid", 0),
-                 "direccion": c.get("address", ""), "enfocada": c.get("address") == foco,
+                 "direccion": c.get("address", ""), "enfocada": c.get("address") == focused,
                  "monitor": c.get("monitor", 0)}
             if v["enfocada"]:
-                lista.insert(0, v)
+                result.insert(0, v)
             else:
-                lista.append(v)
-    return lista
+                result.append(v)
+    return result
 
 
-def capturar(ruta):
+def capture(path):
     """Full screen capture with grim. Returns True if it worked."""
     try:
-        r = subprocess.run(["grim", "-t", "png", "-l", "0", ruta], capture_output=True, timeout=10)
+        r = subprocess.run(["grim", "-t", "png", "-l", "0", path], capture_output=True, timeout=10)
         return r.returncode == 0
     except (subprocess.SubprocessError, OSError):
         return False
 
 
-def capturar_clase(ruta):
+def capture_lesson(path):
     """Capture only the class window (Meet) at full resolution if it is visible;
     otherwise the full screen. Returns True if it worked."""
-    for v in ventanas_visibles():
+    for v in visible_windows():
         if "meet" in v["titulo"].lower():
             try:
-                clientes = json.loads(subprocess.run(["hyprctl", "clients", "-j"], capture_output=True,
-                                                     text=True, timeout=5).stdout)
-                for c in clientes:
+                clients = json.loads(subprocess.run(["hyprctl", "clients", "-j"], capture_output=True,
+                                                    text=True, timeout=5).stdout)
+                for c in clients:
                     if c.get("address") == v["direccion"]:
                         x, y = c["at"]
                         w, h = c["size"]
                         r = subprocess.run(["grim", "-t", "png", "-l", "0", "-g",
-                                            "%d,%d %dx%d" % (x, y, w, h), ruta], capture_output=True, timeout=10)
+                                            "%d,%d %dx%d" % (x, y, w, h), path], capture_output=True, timeout=10)
                         return r.returncode == 0
             except (subprocess.SubprocessError, json.JSONDecodeError, OSError, KeyError):
                 pass
-    return capturar(ruta)
+    return capture(path)
 
 
-def reducir_jpeg(ruta_entrada, ruta_salida, ancho=1024, calidad=70):
-    """Downscale an image to `ancho` px wide and save as compressed JPEG."""
-    img = Image.open(ruta_entrada).convert("RGB")
-    if img.width > ancho:
-        alto = int(img.height * ancho / img.width)
-        img = img.resize((ancho, alto), Image.LANCZOS)
-    img.save(ruta_salida, "JPEG", quality=calidad, optimize=True)
+def downscale_jpeg(input_path, output_path, width=1024, quality=70):
+    """Downscale an image to `width` px wide and save as compressed JPEG."""
+    img = Image.open(input_path).convert("RGB")
+    if img.width > width:
+        height = int(img.height * width / img.width)
+        img = img.resize((width, height), Image.LANCZOS)
+    img.save(output_path, "JPEG", quality=quality, optimize=True)
 
 
-def dhash(ruta, tam=16):
+def dhash(path, size=16):
     """Perceptual difference hash: similar screens give hashes with small distance."""
-    img = Image.open(ruta).convert("L").resize((tam + 1, tam), Image.LANCZOS)
+    img = Image.open(path).convert("L").resize((size + 1, size), Image.LANCZOS)
     px = list(img.getdata())
     bits = 0
-    fila = 0
-    while fila < tam:
+    row = 0
+    while row < size:
         col = 0
-        while col < tam:
-            izq = px[fila * (tam + 1) + col]
-            der = px[fila * (tam + 1) + col + 1]
-            bits = (bits << 1) | (1 if izq > der else 0)
+        while col < size:
+            left = px[row * (size + 1) + col]
+            right = px[row * (size + 1) + col + 1]
+            bits = (bits << 1) | (1 if left > right else 0)
             col = col + 1
-        fila = fila + 1
+        row = row + 1
     return bits
 
 
-def distancia(h1, h2):
+def hash_distance(h1, h2):
     """Number of different bits between two hashes."""
     return bin(h1 ^ h2).count("1")
 
 
-def clasificar(cfg, ventana):
+def classify_window(cfg, window):
     """Compare the window against the lists.
 
     Returns "prohibida", "sospechosa", "permitida" or "desconocida".
     Prohibited title wins over allowed app (Instagram inside Chrome is prohibited).
     """
-    listas = cfg["listas"]
-    clase = ventana["clase"].lower()
-    titulo = ventana["titulo"].lower()
+    lists = cfg["listas"]
+    window_class = window["clase"].lower()
+    title = window["titulo"].lower()
 
-    for a in listas["apps_prohibidas"]:
-        if a in clase:
+    for a in lists["apps_prohibidas"]:
+        if a in window_class:
             return "prohibida"
-    for t in listas["titulos_prohibidos"]:
-        if t in titulo:
+    for t in lists["titulos_prohibidos"]:
+        if t in title:
             return "prohibida"
-    for t in listas.get("titulos_musica", []):
-        if t in titulo:
+    for t in lists.get("titulos_musica", []):
+        if t in title:
             # Music tab (nightcore, playlists...): no triggers; Claude still sees it in reviews
             return "musica"
-    for t in listas["titulos_sospechosos"]:
-        if t in titulo:
+    for t in lists["titulos_sospechosos"]:
+        if t in title:
             return "sospechosa"
-    for t in listas["titulos_permitidos"]:
-        if t in titulo:
+    for t in lists["titulos_permitidos"]:
+        if t in title:
             return "permitida"
-    for a in listas["apps_permitidas"]:
-        if a in clase:
+    for a in lists["apps_permitidas"]:
+        if a in window_class:
             return "permitida"
     return "desconocida"

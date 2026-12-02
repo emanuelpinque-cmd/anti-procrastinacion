@@ -4,7 +4,7 @@ A plan is a list of blocks: [("foco", 25), ("descanso", 5), ("foco", 25)].
   - pomodoro N : N focus blocks with short breaks (long break every 4)
   - flow M     : one focus block of M minutes
 The watcher follows the blocks: it watches in "foco", not in "descanso". Only
-watched (active) time counts, so SP pauses freeze the plan.
+watched (active) time counts in "foco", so SP pauses freeze it; "descanso" runs on the wall clock.
 """
 
 import json
@@ -12,72 +12,74 @@ import logging
 import os
 import subprocess
 
+from .i18n import tr
+
 log = logging.getLogger("plan")
 
 GUI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plan_gui.py")
 
 
-def bloques(eleccion, cfg):
+def blocks(choice, cfg):
     pcfg = cfg.get("plan", {})
-    foco = pcfg.get("pomodoro_minutos", 25)
-    corto = pcfg.get("descanso_minutos", 5)
-    largo = pcfg.get("descanso_largo_minutos", 15)
-    lista = []
-    if eleccion["tipo"] == "pomodoro":
-        n = eleccion["cantidad"]
+    focus = pcfg.get("pomodoro_minutos", 25)
+    short = pcfg.get("descanso_minutos", 5)
+    long_break = pcfg.get("descanso_largo_minutos", 15)
+    result = []
+    if choice["tipo"] == "pomodoro":
+        n = choice["cantidad"]
         i = 1
         while i <= n:
-            lista.append(["foco", foco])
+            result.append(["foco", focus])
             if i < n:
                 if i % 4 == 0:
-                    lista.append(["descanso", largo])
+                    result.append(["descanso", long_break])
                 else:
-                    lista.append(["descanso", corto])
+                    result.append(["descanso", short])
             i = i + 1
     else:
-        lista.append(["foco", eleccion["minutos"]])
-    return lista
+        result.append(["foco", choice["minutos"]])
+    return result
 
 
-def describir(eleccion):
-    if eleccion["tipo"] == "pomodoro":
-        n = eleccion["cantidad"]
-        return "%d pomodoro%s" % (n, "" if n == 1 else "s")
-    return "flow de %d min" % eleccion["minutos"]
+def describe(choice):
+    if choice["tipo"] == "pomodoro":
+        n = choice["cantidad"]
+        return tr("%d pomodoro%s", "%d pomodoro%s") % (n, "" if n == 1 else "s")
+    return tr("flow de %d min", "%d min flow") % choice["minutos"]
 
 
-PEDIDO = os.path.expanduser("~/.local/state/vigilante/plan_pedido.json")
+REQUEST_FILE = os.path.expanduser("~/.local/state/vigilante/plan_pedido.json")
 
 
-def pedido_de_la_app(max_segundos=180):
+def request_from_app(max_seconds=180):
     """Plan chosen in the app right before starting the task (then no popup). Used once."""
     try:
-        with open(PEDIDO) as f:
+        with open(REQUEST_FILE) as f:
             d = json.load(f)
-        os.remove(PEDIDO)
+        os.remove(REQUEST_FILE)
     except (OSError, json.JSONDecodeError):
         return None
     import time
-    if time.time() - d.get("ts", 0) > max_segundos:
+    if time.time() - d.get("ts", 0) > max_seconds:
         return None
     return d.get("plan")
 
 
-def preguntar(modo, tarea, hecho="", espera=180):
+def ask(mode, task, done="", wait=180):
     """Show the popup. Returns the choice dict, or None (no answer in time)."""
-    args = ["/usr/bin/python3", GUI, modo, tarea]
-    if hecho:
-        args.append(hecho)
+    args = ["/usr/bin/python3", GUI, mode, task]
+    if done:
+        args.append(done)
     try:
-        r = subprocess.run(args, capture_output=True, text=True, timeout=espera)
+        r = subprocess.run(args, capture_output=True, text=True, timeout=wait)
     except subprocess.TimeoutExpired:
-        log.warning("No elegiste plan en %d s", espera)
+        log.warning(tr("No elegiste plan en %d s", "You did not pick a plan in %d s"), wait)
         return None
-    linea = r.stdout.strip()
-    if not linea:
+    line = r.stdout.strip()
+    if not line:
         return None
     try:
-        return json.loads(linea.splitlines()[-1])
+        return json.loads(line.splitlines()[-1])
     except json.JSONDecodeError:
         return None
 
@@ -85,90 +87,94 @@ def preguntar(modo, tarea, hecho="", espera=180):
 class Plan:
     """Follows the blocks with the active (watched) time."""
 
-    def __init__(self, eleccion, cfg):
-        self.eleccion = eleccion
-        self.bloques = bloques(eleccion, cfg)
+    def __init__(self, choice, cfg):
+        self.choice = choice
+        self.blocks = blocks(choice, cfg)
         self.idx = 0
-        self.transcurrido = 0.0      # seconds spent in the current block
-        self.foco_total = 0.0        # focus seconds done (all plans of the session)
-        self.foco_comprometido = 0.0 # focus seconds promised (all plans of the session)
+        self.elapsed = 0.0           # seconds spent in the current block
+        self.focus_total = 0.0       # focus seconds done (all plans of the session)
+        self.focus_committed = 0.0   # focus seconds promised (all plans of the session)
         # Sync with SP's own focus timer: count the sessions SP completes
-        self.base_sp = None          # SP "sesiones_completas" when we started following it
-        self.hechas_sp = 0
-        self.objetivo_sp = self.sesiones_de(eleccion)
-        for b in self.bloques:
+        self.sp_base = None          # SP "sesiones_completas" when we started following it
+        self.sp_done = 0
+        self.sp_target = self.sessions_of(choice)
+        for b in self.blocks:
             if b[0] == "foco":
-                self.foco_comprometido = self.foco_comprometido + b[1] * 60
+                self.focus_committed = self.focus_committed + b[1] * 60
 
-    def sesiones_de(self, eleccion):
+    def sessions_of(self, choice):
         """How many SP focus sessions this choice means (N pomodoros, or 1 countdown)."""
-        if eleccion["tipo"] == "pomodoro":
-            return eleccion["cantidad"]
+        if choice["tipo"] == "pomodoro":
+            return choice["cantidad"]
         return 1
 
-    def extender(self, eleccion, cfg):
+    def extend(self, choice, cfg):
         """He chose to continue: append a new plan."""
-        self.objetivo_sp = self.objetivo_sp + self.sesiones_de(eleccion)
-        self.eleccion = eleccion
-        self.bloques = bloques(eleccion, cfg)
+        self.sp_target = self.sp_target + self.sessions_of(choice)
+        self.choice = choice
+        self.blocks = blocks(choice, cfg)
         self.idx = 0
-        self.transcurrido = 0.0
-        for b in self.bloques:
+        self.elapsed = 0.0
+        for b in self.blocks:
             if b[0] == "foco":
-                self.foco_comprometido = self.foco_comprometido + b[1] * 60
+                self.focus_committed = self.focus_committed + b[1] * 60
 
-    def tipo(self):
-        return self.bloques[self.idx][0]
+    def block_kind(self):
+        return self.blocks[self.idx][0]
 
-    def numero_foco(self):
+    def focus_number(self):
         """(n, total) of focus blocks: 'pomodoro 2 of 4'."""
         n = 0
         total = 0
         i = 0
-        while i < len(self.bloques):
-            if self.bloques[i][0] == "foco":
+        while i < len(self.blocks):
+            if self.blocks[i][0] == "foco":
                 total = total + 1
                 if i <= self.idx:
                     n = n + 1
             i = i + 1
         return n, total
 
-    def restante_min(self):
-        return max(0, self.bloques[self.idx][1] - self.transcurrido / 60.0)
+    def remaining_min(self):
+        return max(0, self.blocks[self.idx][1] - self.elapsed / 60.0)
 
-    def avanzar(self, segundos):
+    def advance(self, seconds):
         """Add time. Returns "sigue", "cambio" (moved to the next block) or "fin" (plan done)."""
-        self.transcurrido = self.transcurrido + segundos
-        if self.tipo() == "foco":
-            self.foco_total = self.foco_total + segundos
-        if self.transcurrido < self.bloques[self.idx][1] * 60:
+        self.elapsed = self.elapsed + seconds
+        if self.block_kind() == "foco":
+            self.focus_total = self.focus_total + seconds
+        if self.elapsed < self.blocks[self.idx][1] * 60:
             return "sigue"
         self.idx = self.idx + 1
-        self.transcurrido = 0.0
-        if self.idx >= len(self.bloques):
-            self.idx = len(self.bloques) - 1
+        self.elapsed = 0.0
+        if self.idx >= len(self.blocks):
+            self.idx = len(self.blocks) - 1
             return "fin"
         return "cambio"
 
-    def saltar_descanso(self):
+    def skip_break(self):
         """SP focus mode is driving the breaks: skip our own break block."""
-        if self.tipo() == "descanso" and self.idx + 1 < len(self.bloques):
+        if self.block_kind() == "descanso" and self.idx + 1 < len(self.blocks):
             self.idx = self.idx + 1
-            self.transcurrido = 0.0
+            self.elapsed = 0.0
 
-    def contexto(self):
-        if self.base_sp is not None:
-            return ("Plan que se comprometió a cumplir: %s. Va por la sesión %d de %d del timer de "
-                    "Super Productivity." % (describir(self.eleccion), min(self.hechas_sp + 1, self.objetivo_sp),
-                                             self.objetivo_sp))
-        n, total = self.numero_foco()
-        if self.eleccion["tipo"] == "pomodoro":
-            donde = "pomodoro %d de %d" % (n, total)
+    def context(self):
+        if self.sp_base is not None:
+            return tr("Plan que se comprometió a cumplir: %s. Va por la sesión %d de %d del timer de "
+                      "Super Productivity.",
+                      "Plan he committed to complete: %s. He is on session %d of %d of the Super "
+                      "Productivity timer.") % (describe(self.choice), min(self.sp_done + 1, self.sp_target),
+                                                self.sp_target)
+        n, total = self.focus_number()
+        if self.choice["tipo"] == "pomodoro":
+            where = tr("pomodoro %d de %d", "pomodoro %d of %d") % (n, total)
         else:
-            donde = "bloque de flow"
-        return "Plan que se comprometió a cumplir: %s. Va por el %s (%s); le quedan %d min de este bloque." % (
-            describir(self.eleccion), donde, self.tipo(), round(self.restante_min()))
+            where = tr("bloque de flow", "flow block")
+        return tr("Plan que se comprometió a cumplir: %s. Va por el %s (%s); le quedan %d min de este bloque.",
+                  "Plan he committed to complete: %s. He is on the %s (%s); %d min left in this block.") % (
+            describe(self.choice), where, self.block_kind(), round(self.remaining_min()))
 
-    def resumen(self):
-        return "hizo %d de %d min de foco comprometidos" % (round(self.foco_total / 60),
-                                                            round(self.foco_comprometido / 60))
+    def summary(self):
+        return tr("hizo %d de %d min de foco comprometidos",
+                  "did %d of %d committed focus min") % (round(self.focus_total / 60),
+                                                         round(self.focus_committed / 60))
