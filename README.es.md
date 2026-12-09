@@ -736,3 +736,7 @@ Todavía sin implementar:
   prefiere `/etc/anti-procrastinacion/config.toml` si existe; lo que falta es el endurecimiento).
 - **Fase 7: reportes por Telegram.** La sección `[telegram]` existe pero está desactivada y todavía no hace nada.
 - Medir la cantidad real de llamadas en una clase con los disparadores activados.
+
+## Licencia
+
+Publicado bajo la [licencia MIT](LICENSE).

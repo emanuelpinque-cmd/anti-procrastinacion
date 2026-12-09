@@ -723,3 +723,7 @@ Pending (not implemented yet):
   `/etc/anti-procrastinacion/config.toml` if present; the hardening is what's missing).
 - **Phase 7: reports by Telegram.** The `[telegram]` section exists but is disabled and does nothing yet.
 - Measure the real number of calls in a class with triggers enabled.
+
+## License
+
+Released under the [MIT License](LICENSE).
